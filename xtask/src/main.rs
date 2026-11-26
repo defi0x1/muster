@@ -50,11 +50,37 @@ const BINARY: &str = "muster";
 fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
         Some("check-boundaries") => check_boundaries(),
+        Some("build") => build(),
         _ => {
-            eprintln!("usage: cargo xtask check-boundaries");
+            eprintln!("usage: cargo xtask check-boundaries | build");
             ExitCode::FAILURE
         }
     }
+}
+
+/// Build the web UI, then the release binary that embeds it, so the embed is never stale.
+fn build() -> ExitCode {
+    let steps: [(&str, &[&str]); 3] = [
+        ("pnpm", &["--dir", "web", "install", "--frozen-lockfile"]),
+        ("pnpm", &["--dir", "web", "build"]),
+        ("cargo", &["build", "--release", "-p", "muster"]),
+    ];
+    for (cmd, args) in steps {
+        eprintln!("> {cmd} {}", args.join(" "));
+        match std::process::Command::new(cmd).args(args).status() {
+            Ok(s) if s.success() => {}
+            Ok(s) => {
+                eprintln!("`{cmd}` failed: {s}");
+                return ExitCode::FAILURE;
+            }
+            Err(e) => {
+                eprintln!("cannot run `{cmd}`: {e} (install Rust and pnpm, see README)");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    eprintln!("built target/release/muster");
+    ExitCode::SUCCESS
 }
 
 fn check_boundaries() -> ExitCode {

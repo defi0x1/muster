@@ -1,13 +1,27 @@
 # Muster
 
-A website (the **broker**) plus a **worker** app on each of your own machines.
-You chat with the **communicator**, a Claude or Codex session the broker runs. It splits work
-across your machines, and every task comes back as a **pull request** on one GitHub repository.
+A website (the **broker**) plus a **worker** process for each folder or computer you give it.
+You chat with the **communicator**, a Claude session the broker runs. It splits work
+across your workers, and every task comes back as a **pull request** on one GitHub repository.
 
 The broker is plumbing, not a language model: relay, vault, policy, audit log, Git proxy and
 storage for large files. The backbone is Rust.
 
-> Status: **pre-build.** The spec and the prototype are not locked yet. There is no product code.
+> Status: **Alpha local (macOS).** The broker runs on your Mac at localhost; each terminal tab is a
+> worker. What works and what does not: `docs/MVP-STATUS.md`.
+
+## Run it
+
+Needs Rust (stable), pnpm, git, and Claude Code signed in on this Mac.
+
+```sh
+cargo xtask build                                   # web UI, then target/release/muster (about 1 min)
+target/release/muster broker --fake-forge ~/some/test-repo   # open http://127.0.0.1:7777
+cd ~/muster-workers/one && /path/to/target/release/muster worker   # one per terminal tab, confirm the code on the website
+```
+
+`--fake-forge` keeps pull requests in a local copy of the repository, so nothing reaches GitHub.
+To use a real GitHub repository, follow `docs/SETUP.md`.
 
 ## Where things are
 | Path | What |
