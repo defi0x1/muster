@@ -134,6 +134,12 @@ pub enum BrokerMsg {
         session: SessionId,
         task: TaskId,
     },
+    /// The Git proxy URL (per-task secret) an own session pushes to, sent after
+    /// [`BrokerMsg::OwnSessionTask`]. Until it arrives the worker only commits locally.
+    OwnSessionGit {
+        session: SessionId,
+        git_url: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

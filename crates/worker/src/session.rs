@@ -1,0 +1,938 @@
+//! One agent session: a worktree, `claude` in a pty we own, its hook socket, approvals, finish.
+//!
+//! Each session is one actor task. Blocking pty I/O runs on plain threads (reader, writer, waiter)
+//! that talk to the actor over channels.
+
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use muster_proto::api::{Step, StepKind};
+use muster_proto::worker::{Outcome, WorkerMsg};
+use muster_proto::{ApprovalId, MAX_SCREEN_CHUNK, SessionId, TaskId};
+use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixListener;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::conn::LiveSessions;
+use crate::error::{Error, Result};
+use crate::events::{self, event_name};
+use crate::tab::{Screen, Tab};
+use crate::{git, os};
+
+/// Environment the agent may see (CLAUDE.md: an allowlist; never CLAUDE_CODE_* or tokens).
+pub const ENV_ALLOW: &[&str] = &["PATH", "HOME", "USER", "LOGNAME", "LANG", "SHELL", "TMPDIR"];
+
+/// Hook events the worker listens to (SP-2 driver contract).
+const HOOK_EVENTS: &[&str] = &[
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PermissionRequest",
+    "PostToolUse",
+    "Notification",
+    "SubagentStart",
+    "SubagentStop",
+    "Stop",
+    "SessionEnd",
+];
+
+/// Wait after SIGTERM before SIGKILL (stop rule).
+const STOP_GRACE: Duration = Duration::from_secs(3);
+
+/// What every session shares.
+pub struct Ctx {
+    pub muster_dir: PathBuf,
+    pub outbox: mpsc::UnboundedSender<WorkerMsg>,
+    pub tab: Arc<Tab>,
+    pub hook_exe: PathBuf,
+    pub agent_cmd: Vec<String>,
+    pub git_lock: tokio::sync::Mutex<()>,
+    pub ended: mpsc::UnboundedSender<SessionId>,
+    pub live: LiveSessions,
+}
+
+impl Ctx {
+    fn worktrees(&self) -> PathBuf {
+        self.muster_dir.join("worktrees")
+    }
+    fn repo(&self) -> PathBuf {
+        self.muster_dir.join("repo")
+    }
+}
+
+/// Commands from the broker or the tab.
+#[derive(Debug)]
+pub enum Cmd {
+    Input(Vec<u8>),
+    Deliver(String),
+    Decide { approval: ApprovalId, allow: bool },
+    Snapshot,
+    Resize { cols: u16, rows: u16 },
+    Stop,
+    OwnTask(TaskId),
+    OwnGit(String),
+}
+
+pub struct Spec {
+    pub id: SessionId,
+    pub task: Option<TaskId>,
+    pub title: String,
+    /// None: an own session the person types into (F-8).
+    pub prompt: Option<String>,
+    pub git_url: Option<String>,
+    pub base: Option<String>,
+    pub size: (u16, u16),
+}
+
+/// The worker's handle on a session.
+pub struct Handle {
+    pub cmd: mpsc::UnboundedSender<Cmd>,
+}
+
+enum Ev {
+    Cmd(Cmd),
+    Hook(Value, oneshot::Sender<String>),
+    Trust,
+    Exited(bool),
+}
+
+enum PtyOp {
+    Bytes(Vec<u8>),
+    Pause(u64),
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn short_hex(n: usize) -> String {
+    (0..n)
+        .map(|_| format!("{:02x}", rand::random::<u8>()))
+        .collect()
+}
+
+pub fn new_session_id() -> SessionId {
+    SessionId(format!("s-{}", short_hex(4)))
+}
+
+fn nz(x: u16) -> std::num::NonZeroU16 {
+    std::num::NonZeroU16::new(x.max(1)).unwrap_or(std::num::NonZeroU16::MIN)
+}
+
+pub fn new_screen(cols: u16, rows: u16) -> Screen {
+    Arc::new(Mutex::new(vt100::Parser::new(nz(rows), nz(cols), 1000)))
+}
+
+/// Single-quote for `sh -c`.
+fn shq(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// The `--settings` file: every hook runs `<exe> hook --sock <sock>`.
+pub fn hook_settings(hook_exe: &Path, sock: &Path) -> Value {
+    let cmd = format!(
+        "{} hook --sock {}",
+        shq(&hook_exe.to_string_lossy()),
+        shq(&sock.to_string_lossy())
+    );
+    let mut hooks = serde_json::Map::new();
+    for ev in HOOK_EVENTS {
+        let mut h = json!({"type": "command", "command": cmd});
+        if *ev == "PermissionRequest" {
+            // Hold the dialog open while the person decides on the website (SP-2).
+            h["timeout"] = json!(600);
+        }
+        let entry = if matches!(*ev, "PreToolUse" | "PermissionRequest" | "PostToolUse") {
+            json!([{"matcher": "*", "hooks": [h]}])
+        } else {
+            json!([{"hooks": [h]}])
+        };
+        hooks.insert((*ev).into(), entry);
+    }
+    json!({ "hooks": hooks })
+}
+
+/// The agent's argv after the program: repository agent config off (T-02), our hooks on.
+pub fn agent_args(settings: &Path, prompt: Option<&str>) -> Vec<String> {
+    let mut a: Vec<String> = [
+        "--setting-sources",
+        "",
+        "--strict-mcp-config",
+        "--permission-mode",
+        "default",
+        "--settings",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    a.push(settings.to_string_lossy().into_owned());
+    if let Some(p) = prompt {
+        // A prompt that starts with '-' would be read as a flag.
+        a.push(if p.starts_with('-') {
+            format!(" {p}")
+        } else {
+            p.to_string()
+        });
+    }
+    a
+}
+
+/// Start a session: worktree, settings, socket, pty, actor. Commands sent on `rx` before the
+/// agent is up wait in the channel.
+pub async fn start(ctx: Arc<Ctx>, spec: Spec, rx: mpsc::UnboundedReceiver<Cmd>, screen: Screen) {
+    let id = spec.id.clone();
+    let own = spec.task.is_none();
+    if !own && let Ok(mut l) = ctx.live.lock() {
+        l.push(id.clone());
+    }
+    match prepare(&ctx, &spec, screen.clone()).await {
+        Ok(parts) => {
+            let actor = Actor::new(ctx.clone(), spec, parts, screen);
+            actor.run(rx).await;
+        }
+        Err(e) => {
+            tracing::warn!(session = %id, error = %e, "session failed to start");
+            if own {
+                ctx.tab.note(&format!("Could not start a session: {e}"));
+            } else {
+                let _ = ctx.outbox.send(WorkerMsg::Event {
+                    session: id.clone(),
+                    event: Step {
+                        kind: StepKind::Notice,
+                        text: events::truncate(&format!("Could not start: {e}"), events::MAX_TEXT),
+                        tool: None,
+                        at_ms: now_ms(),
+                    },
+                });
+                let _ = ctx.outbox.send(WorkerMsg::SessionEnded {
+                    session: id.clone(),
+                    outcome: Outcome::Failed,
+                });
+            }
+            end_bookkeeping(&ctx, &id);
+        }
+    }
+}
+
+fn end_bookkeeping(ctx: &Ctx, id: &SessionId) {
+    if let Ok(mut l) = ctx.live.lock() {
+        l.retain(|x| x != id);
+    }
+    ctx.tab.remove(id);
+    let _ = ctx.ended.send(id.clone());
+}
+
+struct Parts {
+    wt: PathBuf,
+    branch: String,
+    sock: PathBuf,
+    pid: i32,
+    master: Box<dyn MasterPty + Send>,
+    pty: std::sync::mpsc::Sender<PtyOp>,
+    events_tx: mpsc::UnboundedSender<Ev>,
+    events_rx: mpsc::UnboundedReceiver<Ev>,
+    visible: Arc<AtomicBool>,
+    watch_trust: Arc<AtomicBool>,
+    listener_task: tokio::task::JoinHandle<()>,
+}
+
+async fn prepare(ctx: &Arc<Ctx>, spec: &Spec, screen: Screen) -> Result<Parts> {
+    let repo = ctx.repo();
+    let (dir_name, branch, start_point) = {
+        let _g = ctx.git_lock.lock().await;
+        match (&spec.task, &spec.git_url) {
+            (Some(task), Some(url)) => {
+                let base = spec.base.clone().unwrap_or_else(|| "main".into());
+                git::ensure_repo(&repo, url, &base).await?;
+                (task.0.clone(), task.branch(), format!("origin/{base}"))
+            }
+            _ => {
+                if !repo.join(".git").exists() {
+                    return Err(Error::Pty(
+                        "no repository yet: this worker gets its clone with its first task".into(),
+                    ));
+                }
+                let base = match &spec.base {
+                    Some(b) => b.clone(),
+                    None => git::default_base(&repo)
+                        .await
+                        .ok_or_else(|| Error::Pty("the clone has no branches".into()))?,
+                };
+                let tmp = spec.id.0.trim_start_matches("s-").to_string();
+                (
+                    format!("own-{tmp}"),
+                    format!("muster/tmp-{tmp}"),
+                    format!("origin/{base}"),
+                )
+            }
+        }
+    };
+    if dir_name.is_empty() || dir_name.contains('/') || dir_name.starts_with('.') {
+        return Err(Error::Pty(format!("bad task id {dir_name:?}")));
+    }
+    let wt = ctx.worktrees().join(&dir_name);
+    {
+        let _g = ctx.git_lock.lock().await;
+        std::fs::create_dir_all(ctx.worktrees())?;
+        git::add_worktree(&repo, &wt, &branch, &start_point).await?;
+    }
+
+    // Settings and hook socket.
+    let short = short_hex(4);
+    let sock = os::hook_socket_path(&short);
+    let _ = std::fs::remove_file(&sock);
+    let sess_dir = ctx.muster_dir.join("sessions").join(&spec.id.0);
+    std::fs::create_dir_all(&sess_dir)?;
+    let settings = sess_dir.join("settings.json");
+    std::fs::write(
+        &settings,
+        serde_json::to_vec_pretty(&hook_settings(&ctx.hook_exe, &sock))?,
+    )?;
+    let listener = UnixListener::bind(&sock)?;
+    let (events_tx, events_rx) = mpsc::unbounded_channel();
+    let listener_task = tokio::spawn(serve_hooks(listener, events_tx.clone()));
+
+    // The agent in a pty: cwd = worktree, empty environment plus the allowlist.
+    let (cols, rows) = spec.size;
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|e| Error::Pty(e.to_string()))?;
+    let program = ctx
+        .agent_cmd
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "claude".into());
+    let mut cmd = CommandBuilder::new(&program);
+    for a in ctx.agent_cmd.iter().skip(1) {
+        cmd.arg(a);
+    }
+    for a in agent_args(&settings, spec.prompt.as_deref()) {
+        cmd.arg(a);
+    }
+    cmd.cwd(&wt);
+    cmd.env_clear();
+    for k in ENV_ALLOW {
+        if let Ok(v) = std::env::var(k) {
+            cmd.env(k, v);
+        }
+    }
+    cmd.env("TERM", "xterm-256color");
+    let mut child = pair
+        .slave
+        .spawn_command(cmd)
+        .map_err(|e| Error::Pty(format!("cannot start {program}: {e}")))?;
+    drop(pair.slave);
+    let pid = child
+        .process_id()
+        .ok_or_else(|| Error::Pty("agent has no pid".into()))? as i32;
+    tracing::info!(session = %spec.id, pid, wt = %wt.display(), "agent started");
+
+    let reader = pair
+        .master
+        .try_clone_reader()
+        .map_err(|e| Error::Pty(e.to_string()))?;
+    let writer = pair
+        .master
+        .take_writer()
+        .map_err(|e| Error::Pty(e.to_string()))?;
+    let visible = Arc::new(AtomicBool::new(spec.task.is_some()));
+    let watch_trust = Arc::new(AtomicBool::new(true));
+
+    // Reader: pty -> vt100 + broker + tab.
+    {
+        let (ctx, id, screen, visible, watch_trust, tx) = (
+            ctx.clone(),
+            spec.id.clone(),
+            screen,
+            visible.clone(),
+            watch_trust.clone(),
+            events_tx.clone(),
+        );
+        std::thread::spawn(move || {
+            read_pty(reader, &ctx, &id, &screen, &visible, &watch_trust, &tx)
+        });
+    }
+    // Writer: one thread, so a slow agent never blocks the actor.
+    let (pty_tx, pty_rx) = std::sync::mpsc::channel::<PtyOp>();
+    std::thread::spawn(move || write_pty(writer, pty_rx));
+    // Waiter.
+    {
+        let tx = events_tx.clone();
+        std::thread::spawn(move || {
+            let ok = child.wait().map(|s| s.success()).unwrap_or(false);
+            let _ = tx.send(Ev::Exited(ok));
+        });
+    }
+
+    Ok(Parts {
+        wt,
+        branch,
+        sock,
+        pid,
+        master: pair.master,
+        pty: pty_tx,
+        events_tx,
+        events_rx,
+        visible,
+        watch_trust,
+        listener_task,
+    })
+}
+
+fn read_pty(
+    mut reader: Box<dyn Read + Send>,
+    ctx: &Ctx,
+    id: &SessionId,
+    screen: &Screen,
+    visible: &AtomicBool,
+    watch_trust: &AtomicBool,
+    tx: &mpsc::UnboundedSender<Ev>,
+) {
+    let mut buf = [0u8; MAX_SCREEN_CHUNK];
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        let data = &buf[..n];
+        let trust = {
+            let Ok(mut p) = screen.lock() else { break };
+            p.process(data);
+            watch_trust.load(Ordering::Relaxed) && {
+                let s = p.screen().contents().to_lowercase();
+                s.contains("trust this folder") || s.contains("do you trust")
+            }
+        };
+        if trust {
+            watch_trust.store(false, Ordering::Relaxed);
+            let _ = tx.send(Ev::Trust);
+        }
+        if visible.load(Ordering::Relaxed) {
+            send_screen(&ctx.outbox, id, data);
+        }
+        ctx.tab.output(id, data);
+    }
+}
+
+/// Screen bytes as frames of at most `MAX_SCREEN_CHUNK` bytes.
+fn send_screen(outbox: &mpsc::UnboundedSender<WorkerMsg>, id: &SessionId, data: &[u8]) {
+    for chunk in data.chunks(MAX_SCREEN_CHUNK) {
+        let _ = outbox.send(WorkerMsg::Screen {
+            session: id.clone(),
+            data: B64.encode(chunk),
+        });
+    }
+}
+
+fn write_pty(mut w: Box<dyn Write + Send>, rx: std::sync::mpsc::Receiver<PtyOp>) {
+    while let Ok(op) = rx.recv() {
+        match op {
+            PtyOp::Bytes(b) => {
+                if w.write_all(&b).and_then(|_| w.flush()).is_err() {
+                    break;
+                }
+            }
+            PtyOp::Pause(ms) => std::thread::sleep(Duration::from_millis(ms)),
+        }
+    }
+}
+
+/// One connection per hook run: read one JSON line, hand it to the actor, write its reply.
+async fn serve_hooks(listener: UnixListener, tx: mpsc::UnboundedSender<Ev>) {
+    while let Ok((stream, _)) = listener.accept().await {
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let (r, mut w) = stream.into_split();
+            let mut line = String::new();
+            let mut r = BufReader::new(r);
+            if r.read_line(&mut line).await.is_err() {
+                return;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                return;
+            };
+            let (reply_tx, reply_rx) = oneshot::channel();
+            if tx.send(Ev::Hook(v, reply_tx)).is_err() {
+                return;
+            }
+            let reply = reply_rx.await.unwrap_or_default();
+            let _ = w.write_all(reply.as_bytes()).await;
+            let _ = w.shutdown().await;
+        });
+    }
+}
+
+struct Pending {
+    tool_use_id: Option<String>,
+    reply: oneshot::Sender<String>,
+}
+
+struct Actor {
+    ctx: Arc<Ctx>,
+    id: SessionId,
+    task: Option<TaskId>,
+    /// Started from the tab with no task (F-8).
+    own: bool,
+    title: String,
+    git_url: Option<String>,
+    parts: Parts,
+    screen: Screen,
+    pre: VecDeque<Value>,
+    approvals: HashMap<ApprovalId, Pending>,
+    transcript: Option<PathBuf>,
+    transcript_pos: u64,
+    last_pushed: Option<String>,
+    stopping: bool,
+    owned: BTreeSet<String>,
+    first_prompt: Option<String>,
+}
+
+impl Actor {
+    fn new(ctx: Arc<Ctx>, spec: Spec, parts: Parts, screen: Screen) -> Self {
+        Self {
+            ctx,
+            id: spec.id,
+            own: spec.task.is_none(),
+            task: spec.task,
+            title: spec.title,
+            git_url: spec.git_url,
+            parts,
+            screen,
+            pre: VecDeque::new(),
+            approvals: HashMap::new(),
+            transcript: None,
+            transcript_pos: 0,
+            last_pushed: None,
+            stopping: false,
+            owned: BTreeSet::new(),
+            first_prompt: None,
+        }
+    }
+
+    fn visible(&self) -> bool {
+        self.parts.visible.load(Ordering::Relaxed)
+    }
+
+    fn out(&self, msg: WorkerMsg) {
+        if self.visible() {
+            let _ = self.ctx.outbox.send(msg);
+        }
+    }
+
+    fn step(&self, kind: StepKind, text: &str, tool: Option<String>) {
+        self.out(WorkerMsg::Event {
+            session: self.id.clone(),
+            event: Step {
+                kind,
+                text: events::truncate(text, events::MAX_TEXT),
+                tool,
+                at_ms: now_ms(),
+            },
+        });
+    }
+
+    fn set_state(&self, state: &str) {
+        self.ctx
+            .tab
+            .upsert(&self.id, &self.title, state, &self.screen);
+    }
+
+    fn type_bytes(&self, b: &[u8]) {
+        let _ = self.parts.pty.send(PtyOp::Bytes(b.to_vec()));
+    }
+
+    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Cmd>) {
+        if self.visible() {
+            let _ = self.ctx.outbox.send(WorkerMsg::SessionStarted {
+                session: self.id.clone(),
+            });
+        }
+        self.set_state("working");
+        let mut tick = tokio::time::interval(Duration::from_millis(300));
+        let mut events_rx = {
+            let (_tx, dummy) = mpsc::unbounded_channel();
+            std::mem::replace(&mut self.parts.events_rx, dummy)
+        };
+        let outcome = loop {
+            let ev = tokio::select! {
+                c = rx.recv() => match c {
+                    Some(c) => Ev::Cmd(c),
+                    None => Ev::Cmd(Cmd::Stop),
+                },
+                e = events_rx.recv() => match e {
+                    Some(e) => e,
+                    None => Ev::Exited(false),
+                },
+                _ = tick.tick() => {
+                    if !self.approvals.is_empty() {
+                        self.tail_transcript();
+                    }
+                    continue;
+                }
+            };
+            match ev {
+                Ev::Cmd(c) => self.on_cmd(c).await,
+                Ev::Hook(v, reply) => self.on_hook(v, reply).await,
+                Ev::Trust => self.on_trust().await,
+                Ev::Exited(ok) => {
+                    break if self.stopping {
+                        Outcome::Stopped
+                    } else if ok {
+                        Outcome::Done
+                    } else {
+                        Outcome::Failed
+                    };
+                }
+            }
+        };
+        tracing::info!(session = %self.id, ?outcome, "session ended");
+        self.parts.listener_task.abort();
+        let _ = std::fs::remove_file(&self.parts.sock);
+        self.approvals.clear();
+        self.out(WorkerMsg::SessionEnded {
+            session: self.id.clone(),
+            outcome,
+        });
+        end_bookkeeping(&self.ctx, &self.id);
+    }
+
+    async fn on_cmd(&mut self, c: Cmd) {
+        match c {
+            Cmd::Input(b) => self.type_bytes(&b),
+            Cmd::Deliver(text) => {
+                // R-11: type it like a person; Claude queues typed input while busy.
+                let clean: String = text
+                    .chars()
+                    .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+                    .filter(|c| !c.is_control())
+                    .collect();
+                let _ = self.parts.pty.send(PtyOp::Bytes(clean.into_bytes()));
+                let _ = self.parts.pty.send(PtyOp::Pause(400));
+                let _ = self.parts.pty.send(PtyOp::Bytes(b"\r".to_vec()));
+            }
+            Cmd::Decide { approval, allow } => match self.approvals.remove(&approval) {
+                Some(p) => {
+                    let _ = p.reply.send(events::permission_reply(allow));
+                    self.set_state("working");
+                }
+                None => {
+                    tracing::info!(session = %self.id, %approval, "late or unknown decision ignored")
+                }
+            },
+            Cmd::Snapshot => {
+                let state = self
+                    .screen
+                    .lock()
+                    .map(|p| p.screen().state_formatted())
+                    .unwrap_or_default();
+                if self.visible() {
+                    send_screen(&self.ctx.outbox, &self.id, state.as_bytes());
+                }
+            }
+            Cmd::Resize { cols, rows } => {
+                let _ = self.parts.master.resize(PtySize {
+                    rows,
+                    cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                });
+                if let Ok(mut p) = self.screen.lock() {
+                    p.set_size(nz(rows), nz(cols));
+                }
+            }
+            Cmd::Stop => self.stop().await,
+            Cmd::OwnTask(task) => {
+                let branch = task.branch();
+                match git::git(&self.parts.wt, &["branch", "-m", &branch]).await {
+                    Ok(_) => {
+                        self.parts.branch = branch;
+                        self.task = Some(task);
+                    }
+                    Err(e) => self.step(
+                        StepKind::Notice,
+                        &format!("Cannot rename branch: {e}"),
+                        None,
+                    ),
+                }
+            }
+            Cmd::OwnGit(url) => self.git_url = Some(url),
+        }
+    }
+
+    async fn stop(&mut self) {
+        if self.stopping {
+            return;
+        }
+        self.stopping = true;
+        self.set_state("stopping");
+        os::kill_tree(self.parts.pid, STOP_GRACE).await;
+        // The waiter thread reports the exit; if it never does, end anyway.
+        let tx = self.parts.events_tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let _ = tx.send(Ev::Exited(false));
+        });
+    }
+
+    async fn on_trust(&mut self) {
+        // Only for worktrees this worker made; any other folder is a real trust decision.
+        let ours = self.parts.wt.starts_with(self.ctx.worktrees());
+        if ours {
+            tracing::info!(session = %self.id, "answering folder trust dialog");
+            let _ = self.parts.pty.send(PtyOp::Pause(300));
+            let _ = self.parts.pty.send(PtyOp::Bytes(b"\x1b[B".to_vec()));
+            let _ = self.parts.pty.send(PtyOp::Pause(300));
+            let _ = self.parts.pty.send(PtyOp::Bytes(b"\r".to_vec()));
+        } else {
+            self.step(
+                StepKind::Notice,
+                "The agent asked to trust a folder this worker did not create; stopped.",
+                None,
+            );
+            self.stop().await;
+        }
+    }
+
+    async fn on_hook(&mut self, v: Value, reply: oneshot::Sender<String>) {
+        if self.transcript.is_none() {
+            self.transcript = v["transcript_path"].as_str().map(PathBuf::from);
+        }
+        let name = event_name(&v).to_string();
+        match name.as_str() {
+            "UserPromptSubmit" => {
+                self.parts.watch_trust.store(false, Ordering::Relaxed);
+                if self.first_prompt.is_none() {
+                    self.first_prompt = v["prompt"].as_str().map(str::to_string);
+                    if self.task.is_none()
+                        && let Some(p) = &self.first_prompt
+                    {
+                        self.title = events::truncate(p.lines().next().unwrap_or(""), 60);
+                    }
+                }
+                // A new prompt while an approval is open: the person rejected it in the tab.
+                self.answered_in_tab_all(false);
+                self.set_state("working");
+            }
+            "PreToolUse" => {
+                self.parts.watch_trust.store(false, Ordering::Relaxed);
+                self.pre.push_back(v.clone());
+                if self.pre.len() > 64 {
+                    self.pre.pop_front();
+                }
+            }
+            "PermissionRequest" => {
+                // No tool_use_id here: match the last PreToolUse with the same tool and input.
+                let tool_use_id = self
+                    .pre
+                    .iter()
+                    .rev()
+                    .find(|p| {
+                        p["tool_name"] == v["tool_name"] && p["tool_input"] == v["tool_input"]
+                    })
+                    .and_then(|p| p["tool_use_id"].as_str().map(str::to_string));
+                let approval = ApprovalId(format!("a-{}", short_hex(6)));
+                for s in events::to_steps(&v, now_ms()) {
+                    self.out(WorkerMsg::Event {
+                        session: self.id.clone(),
+                        event: s,
+                    });
+                }
+                if self.visible() {
+                    self.out(WorkerMsg::PermissionAsk {
+                        session: self.id.clone(),
+                        approval: approval.clone(),
+                        tool: events::tool_name(&v).to_string(),
+                        summary: events::tool_summary(&v),
+                    });
+                    self.approvals
+                        .insert(approval, Pending { tool_use_id, reply });
+                    self.set_state("needs you");
+                } else {
+                    // An own session not yet known to the broker: the tab answers.
+                    let _ = reply.send(String::new());
+                }
+                return;
+            }
+            "PostToolUse" => {
+                let id = v["tool_use_id"].as_str();
+                let hit: Vec<ApprovalId> = self
+                    .approvals
+                    .iter()
+                    .filter(|(_, p)| p.tool_use_id.as_deref().is_some_and(|t| Some(t) == id))
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                for a in hit {
+                    self.answered_in_tab(&a, true);
+                }
+                self.track_paths(&v);
+            }
+            _ => {}
+        }
+        for s in events::to_steps(&v, now_ms()) {
+            self.out(WorkerMsg::Event {
+                session: self.id.clone(),
+                event: s,
+            });
+        }
+        let _ = reply.send(String::new());
+        if name == "Stop" && events::stop_is_idle(&v) {
+            self.set_state("idle");
+            let summary = v["last_assistant_message"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            self.finish(&summary).await;
+        }
+    }
+
+    /// The tab answered approval `a` first: tell the website, release the held hook.
+    fn answered_in_tab(&mut self, a: &ApprovalId, allowed: bool) {
+        if let Some(p) = self.approvals.remove(a) {
+            let _ = p.reply.send(String::new());
+            self.out(WorkerMsg::PermissionAnsweredInTab {
+                session: self.id.clone(),
+                approval: a.clone(),
+                allowed,
+            });
+            self.set_state("working");
+        }
+    }
+
+    fn answered_in_tab_all(&mut self, allowed: bool) {
+        let all: Vec<ApprovalId> = self.approvals.keys().cloned().collect();
+        for a in all {
+            self.answered_in_tab(&a, allowed);
+        }
+    }
+
+    /// Look for a tab rejection in the transcript (SP-2: `toolDenialKind: "user-rejected"` or the
+    /// interrupt line). Only while an approval is open.
+    fn tail_transcript(&mut self) {
+        let Some(path) = self.transcript.clone() else {
+            return;
+        };
+        let Ok(mut f) = std::fs::File::open(&path) else {
+            return;
+        };
+        use std::io::Seek;
+        if f.seek(std::io::SeekFrom::Start(self.transcript_pos))
+            .is_err()
+        {
+            return;
+        }
+        let mut s = String::new();
+        if f.read_to_string(&mut s).is_err() {
+            return;
+        }
+        let Some(last_nl) = s.rfind('\n') else {
+            return;
+        };
+        self.transcript_pos += last_nl as u64 + 1;
+        let rejected = s[..last_nl].lines().any(|l| {
+            l.contains("\"user-rejected\"")
+                || l.contains("[Request interrupted by user for tool use]")
+        });
+        if rejected {
+            self.answered_in_tab_all(false);
+        }
+    }
+
+    /// Own session (F-8): the first file change registers it with the broker; later ones add paths.
+    fn track_paths(&mut self, v: &Value) {
+        let paths: Vec<String> = events::edited_paths(v)
+            .into_iter()
+            .map(|p| self.relative(&p))
+            .collect();
+        if !self.own {
+            return;
+        }
+        let new: Vec<String> = paths
+            .into_iter()
+            .filter(|p| self.owned.insert(p.clone()))
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        if !self.visible() {
+            self.parts.visible.store(true, Ordering::Relaxed);
+            if let Ok(mut l) = self.ctx.live.lock() {
+                l.push(self.id.clone());
+            }
+            let title = if self.title.is_empty() {
+                "Own session".to_string()
+            } else {
+                self.title.clone()
+            };
+            let _ = self.ctx.outbox.send(WorkerMsg::OwnSession {
+                session: self.id.clone(),
+                title,
+                paths: new,
+            });
+        } else {
+            self.out(WorkerMsg::OwnedPaths {
+                session: self.id.clone(),
+                paths: new,
+            });
+        }
+    }
+
+    fn relative(&self, p: &str) -> String {
+        let path = Path::new(p);
+        let wt = &self.parts.wt;
+        let canon = wt.canonicalize().unwrap_or_else(|_| wt.clone());
+        path.strip_prefix(wt)
+            .or_else(|_| path.strip_prefix(&canon))
+            .map(|r| r.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| p.to_string())
+    }
+
+    /// After a turn: commit and push if anything changed (F-2 step 5).
+    async fn finish(&mut self, summary: &str) {
+        if !self.visible() {
+            return;
+        }
+        let title = self.title.clone();
+        let res = git::commit_and_push(
+            &self.parts.wt,
+            &title,
+            self.git_url.as_deref(),
+            &self.parts.branch,
+            self.last_pushed.as_deref(),
+        )
+        .await;
+        match res {
+            Ok(git::Finish::Nothing) => {}
+            Ok(git::Finish::Pushed { head }) => {
+                self.last_pushed = Some(head.clone());
+                let summary = if summary.is_empty() {
+                    title
+                } else {
+                    events::truncate(summary, events::MAX_TEXT)
+                };
+                self.out(WorkerMsg::Pushed {
+                    session: self.id.clone(),
+                    head,
+                    summary,
+                });
+            }
+            Ok(git::Finish::Refused { reason }) => self.step(StepKind::Notice, &reason, None),
+            Err(e) => self.step(StepKind::Notice, &format!("Could not commit: {e}"), None),
+        }
+    }
+}

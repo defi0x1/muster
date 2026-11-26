@@ -6,8 +6,34 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+# Stand-alone entry (`muster-worker worker|hook`) used by the tests as the hook command.
+# The product binary is `muster`, which calls `run` and `hook_main`.
+[[bin]]
+name = "muster-worker"
+path = "src/bin/muster-worker.rs"
+test = false
+
 [dependencies]
 muster-proto = { path = "../proto" }
+anyhow.workspace = true
+base64.workspace = true
+clap.workspace = true
+ed25519-dalek.workspace = true
+futures-util.workspace = true
+portable-pty.workspace = true
+rand.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["process", "io-util"] }
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+vt100.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true
