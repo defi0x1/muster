@@ -9,10 +9,7 @@ import { useAct, useToast } from "./common";
 /** S-02 Add a worker: the command, where it runs, confirm the code, paired. */
 export function AddWorker() {
   const s = useSnapshot().data!;
-  const [folder, setFolder] = useState("~/projects/my-app");
   const [confirmed, setConfirmed] = useState<Pairing | null>(null);
-  const toast = useToast();
-  const cmd = `cd ${folder || "<folder>"} && muster worker`;
   const paired = confirmed ? s.workers.find((w) => w.fingerprint === confirmed.fingerprint) : undefined;
   const step = confirmed ? 3 : s.pairings.length ? 2 : 1;
 
@@ -62,19 +59,7 @@ export function AddWorker() {
               worker. The whole computer is not in this build yet: only one folder works.
             </p>
           </div>
-          <div className="card">
-            <h3>Waiting for your computer</h3>
-            <label className="field">
-              <span className="s muted">Folder</span>
-              <input type="text" value={folder} onChange={(e) => setFolder(e.target.value)} aria-label="Folder" />
-            </label>
-            <p className="muted">Paste this into Terminal on the computer you want to add.</p>
-            <div className="code">{cmd}</div>
-            <div className="row">
-              <button className="btn sm" onClick={() => navigator.clipboard.writeText(cmd).then(() => toast("Copied"), () => toast("Could not copy"))}>Copy</button>
-              <span className="muted s">The tab prints a code. Nothing is trusted until you confirm it here.</span>
-            </div>
-          </div>
+          <RunCommand />
           {s.pairings.map((p) => <PairingCard key={p.id} p={p} onConfirmed={() => setConfirmed(p)} />)}
         </>
       )}
@@ -82,7 +67,30 @@ export function AddWorker() {
   );
 }
 
-function PairingCard({ p, onConfirmed }: { p: Pairing; onConfirmed: () => void }) {
+/** The worker command for a folder, with Copy. Shared by Add a worker and the empty Home. */
+export function RunCommand({ title = "Waiting for your computer", hint = "The tab prints a code. Nothing is trusted until you confirm it here." }: { title?: string; hint?: string }) {
+  const [folder, setFolder] = useState("~/muster-workers/one");
+  const toast = useToast();
+  const f = folder.trim() || "<folder>";
+  const cmd = `mkdir -p ${f} && cd ${f} && muster worker`;
+  return (
+    <div className="card">
+      <h3>{title}</h3>
+      <label className="field">
+        <span className="s muted">Folder</span>
+        <input type="text" value={folder} onChange={(e) => setFolder(e.target.value)} aria-label="Folder" />
+      </label>
+      <p className="muted">Paste this into Terminal on the computer you want to add.</p>
+      <div className="code">{cmd}</div>
+      <div className="row">
+        <button className="btn sm" onClick={() => navigator.clipboard.writeText(cmd).then(() => toast("Copied"), () => toast("Could not copy"))}>Copy</button>
+        <span className="muted s">{hint}</span>
+      </div>
+    </div>
+  );
+}
+
+export function PairingCard({ p, onConfirmed }: { p: Pairing; onConfirmed: () => void }) {
   const apply = useApply();
   const confirm = useAct(() => api.post(`/api/pairings/${p.id}/confirm`), onConfirmed);
   const reject = useAct(() => api.post(`/api/pairings/${p.id}/reject`), () => apply({ type: "pairing_gone", id: p.id }));

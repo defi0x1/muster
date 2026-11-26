@@ -1,4 +1,6 @@
-//! `muster broker | worker | hook | mcp`.
+//! `muster broker | worker | doctor | hook | mcp`.
+
+mod doctor;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -48,6 +50,8 @@ enum Command {
     },
     /// Run a worker in this terminal tab, for the current folder.
     Worker(muster_worker::Args),
+    /// Check this Mac before the first run: claude, git, the port, the data and worker folders.
+    Doctor(doctor::Args),
     /// Agent hook: forwards one event to the worker. Started by the agent, never by hand.
     Hook(muster_worker::HookArgs),
 }
@@ -89,6 +93,12 @@ async fn main() -> anyhow::Result<()> {
         }
         // The worker writes its own log file; the tab is in raw mode.
         Command::Worker(args) => muster_worker::run(args).await,
+        Command::Doctor(args) => {
+            if !doctor::run(args) {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         Command::Hook(args) => {
             muster_worker::hook_main(args);
             Ok(())

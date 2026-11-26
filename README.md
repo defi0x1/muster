@@ -12,16 +12,56 @@ storage for large files. The backbone is Rust.
 
 ## Run it
 
-Needs Rust (stable), pnpm, git, and Claude Code signed in on this Mac.
+You need git 2.38 or newer and Claude Code signed in on this Mac. Rust (stable) and pnpm are only
+needed to build.
+
+**1. Build** (about 1 minute):
 
 ```sh
-cargo xtask build                                   # web UI, then target/release/muster (about 1 min)
-target/release/muster broker --fake-forge ~/some/test-repo   # open http://127.0.0.1:7777
-cd ~/muster-workers/one && /path/to/target/release/muster worker   # one per terminal tab, confirm the code on the website
+cargo xtask build
 ```
 
+You should see `target/release/muster`. Check this Mac before going further:
+
+```sh
+mkdir -p ~/muster-workers/one && cd ~/muster-workers/one
+/path/to/target/release/muster doctor          # add --login-check to also test the Claude sign-in
+```
+
+Every line should say `ok`. A `fix:` line says what to do.
+
+**2. Run the broker** (leave this tab open):
+
+```sh
+target/release/muster broker --fake-forge ~/some/test-repo
+```
+
+Open <http://127.0.0.1:7777>. Home says "No workers yet" and shows the command for step 3.
+
+**3. Run a worker** in a new terminal tab, one tab per worker, each in its own folder:
+
+```sh
+cd ~/muster-workers/one && /path/to/target/release/muster worker
+```
+
+The tab prints a code. The same code appears on Home: press **Yes, same code**. The worker then
+shows on the graph, and you can ask the communicator on the right for a task.
+
 `--fake-forge` keeps pull requests in a local copy of the repository, so nothing reaches GitHub.
-To use a real GitHub repository, follow `docs/SETUP.md`.
+To use a real GitHub repository, follow `docs/SETUP.md`. What works and what does not:
+`docs/MVP-STATUS.md`.
+
+### If something goes wrong
+
+- **`binding 127.0.0.1:7777` fails:** another program uses the port. `lsof -i :7777`, or run
+  `muster broker --port 7778` and `muster worker --broker ws://127.0.0.1:7778/worker`.
+- **No code appears on the website:** check the broker tab is still running and the worker uses
+  the same port. Reload the page.
+- **A task fails at once with "Not logged in":** run `claude` in a terminal and sign in (`/login`).
+- **Merging fails on the fake forge:** git is older than 2.38. `brew install git`.
+- **The worker folder is inside a repository, or is your home folder:** use an empty folder such as
+  `~/muster-workers/one`. Each worker gets its own clone.
+- Run `muster doctor` again: it checks all of these.
 
 ## Where things are
 | Path | What |
@@ -54,7 +94,7 @@ can be split back out when a spec feature needs it):
 | `crates/broker` | The website: relay, registry, policy, vault, audit, forge (GitHub and a fake for tests), API, SQLite. |
 | `crates/git-proxy` | Smart-HTTP Git proxy with the ref policy. Separate because it is security-critical and fuzzed. |
 | `crates/worker` | The worker process: pairing, pty sessions, worktrees, event channel. |
-| `crates/muster` | The one binary: `muster broker`, `muster worker`, `muster attach`. |
+| `crates/muster` | The one binary: `muster broker`, `muster worker`, `muster doctor`. |
 
 `xtask` holds repo tasks. `web/` holds the SPA.
 

@@ -4,7 +4,8 @@ import { useSnapshot } from "../api";
 import type { Snapshot } from "../gen/Snapshot";
 import type { Task } from "../gen/Task";
 import { taskDetail, taskStatus } from "../status";
-import { St } from "./common";
+import { St, useToast } from "./common";
+import { PairingCard, RunCommand } from "./AddWorker";
 import { Graph } from "./Graph";
 import { ChatPanel } from "./Chat";
 import { TaskPanel } from "./Task";
@@ -14,17 +15,21 @@ import { needCount } from "./Shell";
 export function Home({ taskId }: { taskId?: string }) {
   const s = useSnapshot().data!;
   const navigate = useNavigate();
-  if (!s.workers.length && !s.pairings.length && !s.tasks.length)
+  if (!s.workers.length && !s.tasks.length)
     return (
       <div className="pad">
         <h2>Home</h2>
-        <div className="empty">
-          <p><b>No workers yet.</b></p>
-          <p>Add your first worker to start. The communicator hands each task to one of your workers.</p>
-          <div className="row" style={{ justifyContent: "center", marginTop: 12 }}>
-            <Link className="btn primary" to="/workers/add">Add a worker</Link>
+        <Pairings s={s} />
+        {s.pairings.length ? null : (
+          <div className="empty">
+            <p><b>No workers yet.</b></p>
+            <p>Run the command below in a terminal tab to add your first worker. The communicator hands each task to one of your workers.</p>
           </div>
-        </div>
+        )}
+        <RunCommand
+          title={s.pairings.length ? "Add another worker" : "Add your first worker"}
+          hint="The tab prints a code. It appears here for you to confirm."
+        />
       </div>
     );
   const task = taskId ? s.tasks.find((t) => t.id === taskId) : undefined;
@@ -42,6 +47,7 @@ export function Home({ taskId }: { taskId?: string }) {
           <h2>Home</h2>
           <div className="sum" role="status" aria-atomic="true">{summary(s)}</div>
         </div>
+        <Pairings s={s} />
         <section className="tgroup">
           <div className="tgh">
             <h3>Your workers</h3>
@@ -70,12 +76,25 @@ export function Home({ taskId }: { taskId?: string }) {
         ) : (
           <div className="empty">
             <p><b>No tasks yet.</b></p>
-            <p>Ask the communicator on the right. Each request becomes a task here.</p>
+            <p>Ask the communicator on the right, for example: "Add a health check endpoint with a test", or "@{s.workers[0]?.name ?? "worker"} run the tests and report what fails".</p>
+            <p>Each request becomes a task here.</p>
           </div>
         )}
       </div>
       {task ? <TaskPanel s={s} t={task} /> : taskId ? <aside className="wbctx"><div className="pad muted">No task {taskId}. <Link to="/">Back</Link></div></aside> : <ChatPanel s={s} />}
     </div>
+  );
+}
+
+/** Workers waiting for their code to be confirmed, at the top of Home. */
+function Pairings({ s }: { s: Snapshot }) {
+  const toast = useToast();
+  return (
+    <>
+      {s.pairings.map((p) => (
+        <PairingCard key={p.id} p={p} onConfirmed={() => toast(`Confirmed. ${p.name} is connecting…`)} />
+      ))}
+    </>
   );
 }
 
