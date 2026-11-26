@@ -1,7 +1,7 @@
 # ADR-005: A worker is a machine that can run many sessions
 
 - **Date**: 2026-11-26 (Decisions table, SPEC.md changelog)
-- **Status**: Accepted
+- **Status**: Superseded by ADR-014
 - **Source**: `docs/spec/SPEC.md`, Decisions table
 
 ## Context
