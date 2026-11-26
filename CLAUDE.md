@@ -18,15 +18,19 @@ to them. In particular these wait for spikes:
 - Pause vs re-queue after sleep (SP-3)
 - Relay and enrollment (SP-4)
 - Windows: WSL2 vs native sandbox (SP-5)
+- GitHub sign-in and App install in one flow, revoking installation tokens (SP-6)
 
 If a task needs one of these answered, stop and raise it instead of picking.
 
-## No product code yet
-Do not write product code until the spec and the prototype are locked by the owner.
+## Product code
+The owner locked the spec and the prototype on 2026-11-27. Build the first build, Alpha local
+(macOS), in the order of `BUILD-ORDER.md`. Nothing the spec lists as Out for now.
+Build the least code that meets the spec and the test script. Add a trait only where the spec calls
+for one (Clock and Transport injection, OS-specific code).
 
 ## Words
 Use the Vocabulary table in `docs/spec/SPEC.md` for anything a person sees.
-It is **communicator**, never orchestrator. **Pull request**, **task**, **machine** or **worker**.
+It is **communicator**, never orchestrator. **Pull request**, **task**, **worker** (never machine).
 
 ## Git
 - During development, commit straight to `main`. Small commits, one thing each.

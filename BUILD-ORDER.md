@@ -1,63 +1,50 @@
 # Build order
 
-The order to build the "tools we write" from `docs/spec/SPEC.md`. Riskiest first, but a tool
-whose design hangs on an Open question waits for the spike that answers it.
-Numbers in brackets are the tool numbers in the spec.
+The first build is **Alpha local (macOS)** from `docs/spec/SPEC.md` ("First build: Alpha local").
+The broker runs on the owner's Mac at localhost. Each terminal tab runs `muster worker` in its own
+folder with Claude Code in a pty. Every task comes back as a pull request, and a push to main is refused.
 
-No step here starts before the owner locks the spec and the prototype.
+Done means the spec's test script passes:
+first worker visible within 2 minutes of running the command; three workers busy at once without
+touching each other's branches; real worker to worker messages on the graph and in the audit log;
+one pull request per task; a push to main is refused; closing a tab shows the worker offline and
+nothing hangs.
 
-## Phase 0: spikes, and the harness that makes them testable
+Out for now (do not build): QUIC and the TCP 443 fallback, Linux and Windows, the shared storage
+layer beyond a worker's own area, full sandbox hardening, several people, a cloud broker, a web IDE,
+agents other than Claude and Codex.
 
-Run in parallel. Nothing in phase 1 is designed until its spike has a result.
+## Order
 
-| Work | Why now |
-|---|---|
-| SP-1 and SP-1b: lease mechanism | Decides the vault design, the riskiest tool |
-| SP-4: relay and enrollment | Blocks onboarding (F-1) and the terminal (F-7) |
-| SP-5: sandbox per OS | The only barrier between an agent and the person's files |
-| SP-2: driving an agent | Blocks task dispatch (F-2) |
-| SP-3: pause and resume after sleep | Decides pause versus re-queue |
-| SP-6: performance between machines in different places | Decides the direct worker path, relay placement and which traffic bypasses the broker |
-| simtest [9] | Fake clock and transport with a silent sleep/wake fault. Needs no spike, and SP-3 and every later resume claim are tested with it |
-| SecretBuf [11] | One zeroizing secret type. Small, needs no spike, and the vault and lease code depend on it |
-
-## Phase 1: highest risk, unblocked by the spikes
-
-| Order | Tool | Waits for | Risk it carries |
+| Step | Work | Waits for | Notes |
 |---|---|---|---|
-| 1 | broker-vault [1] | SP-1 | A compromised broker reaches every unsealed secret |
-| 2 | lease manager and per-agent injectors [1b], credential proxy [3b] | SP-1, SP-1b | Which of the two is built depends on SP-1 |
-| 3 | mesh-session [2] | SP-4, SP-3, SP-6 | Blocks F-1, F-7 and resume after sleep |
-| 4 | mesh-ca [6] | SP-4 | Identity of every worker |
-| 5 | agent-sandbox and egress proxy [3] | SP-5 | Fails open silently if wrong; Windows is the largest part |
-| 6 | event normaliser, permission broker, worktree manager, driver contract tests [11b] | SP-2 | Keeps Claude and Codex interchangeable |
+| a | SP-2 (agent in a pty with structured events), SP-1 (lending a login) | nothing | Run in parallel |
+| b | SP-6 (GitHub sign-in on localhost, transparent Git proxy) | nothing | Local proxy part first; the GitHub parts need a GitHub App |
+| c | broker core, worker process, pairing, in-process relay | a | Security tests first: session token binding (T-06) |
+| d | one session end to end: task, worktree, branch, push through the Git proxy, pull request | b, c | Security tests first: Git proxy ref policy (T-05, T-17) |
+| e | graph and live session view (web/) | c | Screens and words from `docs/prototype/` |
+| f | communicator and plans | d | Where it runs is Recommended, not Decided |
+| g | worker to worker messages and the review flow | c | Broker sets the caller; every call in the audit log |
+| h | approvals | a, f | Tab and website stay in sync (SP-2 result) |
+| i | own sessions and the session tree | d | F-8 |
+| j | hardening from the security tests | all | Token binding and the ref policy first |
 
-## Phase 2: high risk, no Open question in the way
+Rules that apply at every step: audit writes are batched (group commit); frames are capped near 16 KB
+with bounded bytes in flight; bulk data never rides the tunnel; the first reconnect retry is
+immediate, then jittered, with a backoff cap of 5 to 10 seconds. The benchmark in
+`docs/research/bench/` becomes a CI regression check.
 
-| Order | Tool | Risk it carries |
-|---|---|---|
-| 7 | git-proxy [4] | Protocol and security risk; enforces "never push to main" (ADR-008). Placement follows SP-6 |
-| 8 | cas and manifest [5] | Data integrity; must never overlap Git (ADR-009). Transfers bypass the broker if SP-6 says so |
-| 9 | policy-gate [7] | Allow, deny or ask on top of Cedar, approvals bound to session and command |
-| 10 | audit log and audit-verify [8] | Without an anchor the broker can rewrite its own log |
-| 11 | forge-github [10] | Webhooks, token cache, rate budget, merge queue |
+## Later builds
 
-## Phase 3: smaller tools
-
-| Tool | Waits for |
-|---|---|
-| term-relay [11] | mesh-session |
-| mesh-wake [11] | SP-3 |
-| eventlog, svc-install [11] | nothing |
-| updater [11] | signing and notarization check below; can brick machines, so it signs and rolls back |
+Kept from the earlier plan, after the Alpha works: broker-vault with restart survival (SP-1b),
+mesh-session over QUIC with the fallback (SP-4), mesh-ca with real certificates, agent-sandbox for
+Linux and Windows (SP-5), sleep and resume (SP-3), cas and the shared storage layer, audit anchoring
+and audit-verify, forge-github merge queue, updater with signing, cross-site performance (SP-7).
 
 ## Checks the spec lists that have no spike yet
 
-`docs/spec/SPEC.md` ("Spikes first") also names these. They are not SP-1 to SP-5, so they have no
-folder or issue yet. Each needs one before the tool next to it is built:
-
 | Check | Before |
 |---|---|
-| gix push and sparse checkout | git-ops, git-proxy [4] |
-| Merge-queue API coverage in octocrab | forge-github [10] |
-| Signing and notarization on macOS and Windows | updater, worker-tray |
+| gix push and sparse checkout | git-ops |
+| Merge-queue API coverage in octocrab | forge-github merge queue |
+| Signing and notarization on macOS | updater, worker-tray |

@@ -1,7 +1,7 @@
 # Performance when machines are far apart
 
 Status: research note and proposals. Nothing here is Decided. Numbers marked [E] are estimates to
-be replaced by measurements from SP-6.
+be replaced by measurements from SP-7.
 
 ## The situation
 
@@ -87,7 +87,7 @@ together with the labels (R-14).
 
 ## Measuring it
 
-- SP-6 measures real numbers between at least two sites and the broker, through relay and direct.
+- SP-7 measures real numbers between at least two sites and the broker, through relay and direct.
 - `simtest` gets latency, loss and bandwidth limits per link (turmoil supports this), so cross-site
   behaviour is tested on every commit, not only in the spike.
 - Every message carries a send timestamp and the worker reports per-link round trip and throughput

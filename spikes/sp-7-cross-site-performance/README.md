@@ -1,4 +1,4 @@
-# SP-6: Performance between machines in different places
+# SP-7: Performance between machines in different places
 
 **Status:** not started  
 **Unblocks:** mesh-session (tool 2), the direct worker path, relay placement, router cost (R-14)  
