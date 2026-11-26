@@ -1,0 +1,80 @@
+import type { Session } from "./gen/Session";
+import type { Task } from "./gen/Task";
+import type { Worker } from "./gen/Worker";
+import type { AgentLogin } from "./gen/AgentLogin";
+
+/** The six status words (SPEC Vocabulary). Always shown with an icon. */
+export type StKind = "need" | "failed" | "working" | "ready" | "asleep" | "offline";
+export const WORD: Record<StKind, string> = {
+  need: "Needs you",
+  failed: "Failed",
+  working: "Working",
+  ready: "Ready",
+  asleep: "Asleep",
+  offline: "Offline",
+};
+export type Status = { kind: StKind; word: string };
+const st = (kind: StKind): Status => ({ kind, word: WORD[kind] });
+
+export function workerStatus(w: Worker): Status {
+  return st(w.state);
+}
+
+/** A task on a sleeping or offline worker shows that worker's state: it pauses, it does not fail. */
+export function taskStatus(t: Task, w?: Worker): Status {
+  const active = t.status === "working" || t.status === "needs_you" || t.status === "queued";
+  if (active && w && (w.state === "asleep" || w.state === "offline")) return st(w.state);
+  switch (t.status) {
+    case "needs_you":
+      return st("need");
+    case "failed":
+      return st("failed");
+    case "ready":
+    case "merged":
+      return st("ready");
+    case "paused":
+      return st("asleep");
+    case "stopped":
+      return st("offline");
+    default:
+      return st("working");
+  }
+}
+
+export function sessionStatus(s: Session): Status {
+  switch (s.state) {
+    case "needs_you":
+      return st("need");
+    case "idle":
+      return st("ready");
+    case "ended":
+      return st("offline");
+    default:
+      return st("working");
+  }
+}
+
+/** A short plain-words detail next to a task's status word. */
+export function taskDetail(t: Task): string {
+  switch (t.status) {
+    case "queued":
+      return "waiting for a free worker";
+    case "ready":
+      return t.pull_request ? `pull request #${t.pull_request.number} open` : "ready to review";
+    case "merged":
+      return "merged";
+    case "paused":
+      return "paused, will resume";
+    case "stopped":
+      return "stopped by you";
+    default:
+      return "";
+  }
+}
+
+/** Where a worker's agents sign in (ADR-026), in plain words. */
+export const LOGIN: Record<AgentLogin, string> = {
+  broker_proxy: "From the website, through the broker (default)",
+  broker_env: "From the website, in the agent's environment",
+  own: "The login already on this worker",
+};
