@@ -1,0 +1,10 @@
+[package]
+name = "muster-cas"
+description = "Content-addressed store for large files, kept apart from Git."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

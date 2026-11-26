@@ -1,0 +1,10 @@
+[package]
+name = "muster-svc-install"
+description = "Service install on each OS."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

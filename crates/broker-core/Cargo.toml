@@ -1,0 +1,10 @@
+[package]
+name = "muster-broker-core"
+description = "Scheduler, task states, worker registry, policy. Pure logic."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

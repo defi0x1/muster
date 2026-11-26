@@ -1,0 +1,10 @@
+[package]
+name = "muster-policy-gate"
+description = "Cedar plus approvals."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

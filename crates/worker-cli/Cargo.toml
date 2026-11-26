@@ -1,0 +1,14 @@
+[package]
+name = "muster-worker-cli"
+description = "The `muster` command line."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "muster"
+path = "src/main.rs"
+
+[lints]
+workspace = true

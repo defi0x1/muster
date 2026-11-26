@@ -1,0 +1,10 @@
+[package]
+name = "muster-manifest"
+description = "Pointer files and manifests for the large-file store."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

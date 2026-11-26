@@ -1,0 +1,10 @@
+[package]
+name = "muster-broker-web"
+description = "axum: API, live updates, passkeys, admin pages."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

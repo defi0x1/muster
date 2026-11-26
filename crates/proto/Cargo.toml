@@ -1,0 +1,10 @@
+[package]
+name = "muster-proto"
+description = "Wire types, IDs, errors. No I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

@@ -1,0 +1,10 @@
+[package]
+name = "muster-forge-github"
+description = "GitHub App behind the forge trait. Holds GitHub credentials."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
