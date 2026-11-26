@@ -14,3 +14,4 @@ When a spike is done: write the result into its README, change the spec row it s
 | [SP-3](sp-3-sleep-resume/README.md) | Pause and resume after sleep | #4 | not started |
 | [SP-4](sp-4-relay-enrollment/README.md) | Relay and enrollment | #5 | not started |
 | [SP-5](sp-5-windows-sandbox/README.md) | Sandbox on a personal machine | #6 | not started |
+| [SP-6](sp-6-cross-site-performance/README.md) | Performance between machines in different places | #7 | not started |
