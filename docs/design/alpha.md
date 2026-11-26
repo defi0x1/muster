@@ -30,7 +30,7 @@ Browser requests carry a session cookie from sign-in. Every non-GET needs header
 
 | Method and path | Body | Returns |
 |---|---|---|
-| GET `/api/me` | | `{ signed_in, user, repository }` |
+| GET `/api/me` | | `{ signed_in, user, repository, forge }` (`forge`: `github` or `fake`) |
 | GET `/api/auth/github` | | redirect to GitHub (real forge) or straight back (fake forge) |
 | GET `/api/auth/github/callback` | | sets the cookie, redirects to `/` |
 | GET `/api/snapshot` | | `Snapshot` |
@@ -61,7 +61,13 @@ Browser requests carry a session cookie from sign-in. Every non-GET needs header
 - The worker starts `claude` in a pty in the task worktree `<folder>/.muster/worktrees/{task}` on
   branch `muster/{task}`, with a settings file we write (hooks to the worker's unix socket) and
   repository agent config turned off (details from SP-2).
-- Environment is an allowlist: PATH, HOME, USER, LANG, TERM, SHELL, TMPDIR, plus what the login stage needs.
+- Environment is an allowlist: PATH, HOME, USER, LANG, TERM, SHELL, TMPDIR, plus what the login stage needs,
+  and `GH_CONFIG_DIR` set to an empty per-session folder. GitHub tokens are never passed. HOME stays the
+  real one: an empty HOME logs claude out (login stage 1).
+- Every task prompt starts with a fixed preamble (branch, Muster commits and pushes, no remote, the send
+  tool). Every branch is fetched to `origin/*` at start and before each message, URL on the command line only.
+- Sessions start with `--permission-mode acceptEdits`. The settings file holds permission rules (git
+  read and commit allowed; gh, push, remote, config and credential folders denied) and empty `attribution`.
 - Steps come from hooks/transcript, never from the screen. Permission prompts become `PermissionAsk`;
   the website or the tab can answer; whichever answers first wins and the other side is told.
 - Messages to a session (`Deliver`) are typed into its pty when the agent is idle, else queued.
