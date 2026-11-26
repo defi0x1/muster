@@ -331,13 +331,26 @@ pub fn fake_agent_cmd() -> String {
 
 impl Worker {
     pub fn spawn(folder: &Path, broker: &str, extra: &[&str], agent_cmd: &str) -> Self {
+        Self::spawn_env(folder, broker, extra, agent_cmd, &[])
+    }
+
+    /// [`Worker::spawn`] with extra environment for the worker process itself.
+    pub fn spawn_env(
+        folder: &Path,
+        broker: &str,
+        extra: &[&str],
+        agent_cmd: &str,
+        env: &[(&str, &str)],
+    ) -> Self {
         let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_muster-worker"));
         cmd.args(["worker", "--broker", broker, "--folder"])
             .arg(folder)
             .args(extra)
+            .envs(env.iter().copied())
             .env("MUSTER_AGENT_CMD", agent_cmd)
             .env("CLAUDE_CODE_FOO", "leak")
             .env("GITHUB_TOKEN", "ghp_secret")
+            .env("GH_TOKEN", "gho_secret")
             .env("MUSTER_LOG", "debug")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

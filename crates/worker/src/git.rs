@@ -45,16 +45,28 @@ pub fn redact(s: &str) -> String {
         .join(" ")
 }
 
-/// Fetch `base` from `url` into `refs/remotes/origin/<base>`, cloning first if needed.
-pub async fn ensure_repo(repo: &Path, url: &str, base: &str) -> Result<()> {
+/// Make the clone if needed and fetch every branch from `url` into `refs/remotes/origin/*`
+/// (the base and the other tasks' branches, which reviewers and testers read).
+pub async fn ensure_repo(repo: &Path, url: &str) -> Result<()> {
     if !repo.join(".git").exists() {
         std::fs::create_dir_all(repo)?;
         git(repo, &["init", "--quiet"]).await?;
     }
-    let refspec = format!("+refs/heads/{base}:refs/remotes/origin/{base}");
+    fetch_heads(repo, url).await
+}
+
+/// Fetch every branch from `url` into `refs/remotes/origin/*`. The URL is named on the command
+/// line only: never stored in the config, and FETCH_HEAD is not written.
+pub async fn fetch_heads(repo: &Path, url: &str) -> Result<()> {
     git(
         repo,
-        &["fetch", "--quiet", "--no-write-fetch-head", url, &refspec],
+        &[
+            "fetch",
+            "--quiet",
+            "--no-write-fetch-head",
+            url,
+            "+refs/heads/*:refs/remotes/origin/*",
+        ],
     )
     .await?;
     Ok(())
@@ -145,7 +157,18 @@ pub async fn commit_and_push(
                 "user.email=muster@localhost",
             ]);
         }
-        args.extend(["commit", "--quiet", "--no-verify", "-m", msg]);
+        // No hooks (a global core.hooksPath could add a trailer) and only our message: the
+        // commit carries the person's git identity and no Co-Authored-By.
+        args.extend([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "--quiet",
+            "--no-verify",
+            "--cleanup=strip",
+            "-m",
+            msg,
+        ]);
         git(wt, &args).await?;
     }
     let head = git(wt, &["rev-parse", "HEAD"]).await?;

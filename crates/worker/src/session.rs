@@ -30,6 +30,49 @@ use crate::{git, os};
 /// Environment the agent may see (CLAUDE.md: an allowlist; never CLAUDE_CODE_* or tokens).
 pub const ENV_ALLOW: &[&str] = &["PATH", "HOME", "USER", "LOGNAME", "LANG", "SHELL", "TMPDIR"];
 
+/// Never passed to the agent, even if someone adds them to [`ENV_ALLOW`]: GitHub tokens.
+pub const ENV_NEVER: &[&str] = &[
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+];
+
+/// Bash commands the agent may run without asking (git on its own branch, nothing else).
+const ALLOW_BASH: &[&str] = &[
+    "git status",
+    "git log",
+    "git diff",
+    "git show",
+    "git add",
+    "git commit",
+    "git branch",
+    "git checkout",
+    "git switch",
+];
+
+/// Bash commands the agent may never run: Muster pushes and talks to GitHub, not the agent.
+const DENY_BASH: &[&str] = &["gh", "git push", "git remote", "git config"];
+
+/// Home folders the agent may never read or edit (credentials, other tools' config, Muster).
+const DENY_HOME: &[&str] = &[
+    "~/.ssh/**",
+    "~/.aws/**",
+    "~/.config/**",
+    "~/Library/Keychains/**",
+    "~/.muster/**",
+];
+
+/// Said first in every task session's prompt, before the worker context and the goal.
+pub fn preamble(branch: &str) -> String {
+    format!(
+        "You work on branch {branch} in this worktree. Commit your work with git; when you \
+stop, Muster pushes the branch and opens the pull request. There is no git remote and no GitHub \
+access here, so do not push, add remotes, use gh or open pull requests yourself. Do not install \
+packages unless the task says so. Other tasks' branches are at origin/muster/<task>, refreshed \
+when a message arrives. To talk to other workers or the communicator, use the muster send tool."
+    )
+}
 /// Hook events the worker listens to (SP-2 driver contract).
 const HOOK_EVENTS: &[&str] = &[
     "SessionStart",
@@ -167,6 +210,40 @@ pub fn hook_settings(hook_exe: &Path, sock: &Path) -> Value {
     json!({ "hooks": hooks })
 }
 
+/// The settings file: our hooks, the permission rules, and no attribution on commits or pull
+/// requests (`--setting-sources ""` drops the person's own attribution setting).
+pub fn session_settings(hook_exe: &Path, sock: &Path, permissions: Value) -> Value {
+    let mut v = hook_settings(hook_exe, sock);
+    v["permissions"] = permissions;
+    v["attribution"] = json!({"commit": "", "pr": ""});
+    v
+}
+
+/// Permission rules for one session. `muster_dir` is this worker's `<folder>/.muster`;
+/// `other_worktrees` are the other sessions' worktrees there. Deny beats allow, so the own
+/// worktree (inside `muster_dir`) is left out of the deny list rather than excepted.
+pub fn permissions(muster_dir: &Path, other_worktrees: &[PathBuf]) -> Value {
+    let mut allow: Vec<String> = ALLOW_BASH.iter().map(|c| format!("Bash({c}:*)")).collect();
+    allow.extend(["Read", "Glob", "Grep"].map(String::from));
+    let mut deny: Vec<String> = DENY_BASH.iter().map(|c| format!("Bash({c}:*)")).collect();
+    // `//` starts an absolute path in a rule.
+    let abs = |p: &Path| format!("/{}", p.to_string_lossy());
+    let mut paths: Vec<String> = DENY_HOME.iter().map(|p| p.to_string()).collect();
+    paths.extend([
+        abs(&muster_dir.join("worker.json")),
+        abs(&muster_dir.join("worker.log")),
+        abs(&muster_dir.join("repo")) + "/**",
+        abs(&muster_dir.join("sessions")) + "/**",
+    ]);
+    paths.extend(other_worktrees.iter().map(|w| abs(w) + "/**"));
+    for p in &paths {
+        // Edit rules cover Write too.
+        deny.push(format!("Read({p})"));
+        deny.push(format!("Edit({p})"));
+    }
+    json!({"allow": allow, "deny": deny})
+}
+
 /// The `--mcp-config` file: one server, `<exe> mcp --session --sock <sock>` (peer tools).
 pub fn mcp_config(exe: &Path, sock: &Path) -> Value {
     json!({"mcpServers": {"muster": {
@@ -196,7 +273,7 @@ pub fn agent_args(settings: &Path, mcp: &Path, prompt: Option<&str>) -> Vec<Stri
         "--allowedTools",
         PEER_TOOLS,
         "--permission-mode",
-        "default",
+        "acceptEdits",
         "--settings",
         &settings,
     ]
@@ -280,7 +357,7 @@ async fn prepare(ctx: &Arc<Ctx>, spec: &Spec, screen: Screen) -> Result<Parts> {
         match (&spec.task, &spec.git_url) {
             (Some(task), Some(url)) => {
                 let base = spec.base.clone().unwrap_or_else(|| "main".into());
-                git::ensure_repo(&repo, url, &base).await?;
+                git::ensure_repo(&repo, url).await?;
                 (task.0.clone(), task.branch(), format!("origin/{base}"))
             }
             _ => {
@@ -320,10 +397,21 @@ async fn prepare(ctx: &Arc<Ctx>, spec: &Spec, screen: Screen) -> Result<Parts> {
     let _ = std::fs::remove_file(&sock);
     let sess_dir = ctx.muster_dir.join("sessions").join(&spec.id.0);
     std::fs::create_dir_all(&sess_dir)?;
+    // An empty gh config: `gh` in the session never sees the person's GitHub login.
+    let gh_dir = sess_dir.join("gh");
+    std::fs::create_dir_all(&gh_dir)?;
+    let others: Vec<PathBuf> = std::fs::read_dir(ctx.worktrees())?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p != &wt)
+        .collect();
     let settings = sess_dir.join("settings.json");
     std::fs::write(
         &settings,
-        serde_json::to_vec_pretty(&hook_settings(&ctx.hook_exe, &sock))?,
+        serde_json::to_vec_pretty(&session_settings(
+            &ctx.hook_exe,
+            &sock,
+            permissions(&ctx.muster_dir, &others),
+        ))?,
     )?;
     let mcp = sess_dir.join("mcp.json");
     write_private(
@@ -353,17 +441,18 @@ async fn prepare(ctx: &Arc<Ctx>, spec: &Spec, screen: Screen) -> Result<Parts> {
     for a in ctx.agent_cmd.iter().skip(1) {
         cmd.arg(a);
     }
-    for a in agent_args(&settings, &mcp, spec.prompt.as_deref()) {
+    let prompt = spec
+        .prompt
+        .as_deref()
+        .map(|p| format!("{}\n\n{p}", preamble(&branch)));
+    for a in agent_args(&settings, &mcp, prompt.as_deref()) {
         cmd.arg(a);
     }
     cmd.cwd(&wt);
     cmd.env_clear();
-    for k in ENV_ALLOW {
-        if let Ok(v) = std::env::var(k) {
-            cmd.env(k, v);
-        }
+    for (k, v) in session_env(|k| std::env::var(k).ok(), &gh_dir) {
+        cmd.env(k, v);
     }
-    cmd.env("TERM", "xterm-256color");
     let mut child = pair
         .slave
         .spawn_command(cmd)
@@ -424,6 +513,22 @@ async fn prepare(ctx: &Arc<Ctx>, spec: &Spec, screen: Screen) -> Result<Parts> {
         watch_trust,
         listener_task,
     })
+}
+
+/// The agent's whole environment: the allowlist (never a GitHub token), TERM, and an empty
+/// per-session `GH_CONFIG_DIR`.
+pub fn session_env(get: impl Fn(&str) -> Option<String>, gh_dir: &Path) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = ENV_ALLOW
+        .iter()
+        .filter(|k| !ENV_NEVER.contains(k))
+        .filter_map(|k| get(k).map(|v| (k.to_string(), v)))
+        .collect();
+    env.push(("TERM".into(), "xterm-256color".into()));
+    env.push((
+        "GH_CONFIG_DIR".into(),
+        gh_dir.to_string_lossy().into_owned(),
+    ));
+    env
 }
 
 /// Write a file only its owner can read (mode 0600).
@@ -668,6 +773,13 @@ impl Actor {
         match c {
             Cmd::Input(b) => self.type_bytes(&b),
             Cmd::Deliver(text) => {
+                // Other tasks' branches may have moved: refresh origin/* first.
+                if let Some(url) = &self.git_url {
+                    let _g = self.ctx.git_lock.lock().await;
+                    if let Err(e) = git::fetch_heads(&self.ctx.repo(), url).await {
+                        tracing::warn!(session = %self.id, error = %e, "fetch before a message failed");
+                    }
+                }
                 // R-11: type it like a person; Claude queues typed input while busy.
                 let clean: String = text
                     .chars()
@@ -1026,6 +1138,113 @@ impl Actor {
             }
             Ok(git::Finish::Refused { reason }) => self.step(StepKind::Notice, &reason, None),
             Err(e) => self.step(StepKind::Notice, &format!("Could not commit: {e}"), None),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permissions_are_exactly_these_rules() {
+        let m = Path::new("/w/.muster");
+        let p = permissions(m, &[m.join("worktrees/t-2")]);
+        let strs = |k: &str| -> Vec<String> {
+            p[k].as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            strs("allow"),
+            [
+                "Bash(git status:*)",
+                "Bash(git log:*)",
+                "Bash(git diff:*)",
+                "Bash(git show:*)",
+                "Bash(git add:*)",
+                "Bash(git commit:*)",
+                "Bash(git branch:*)",
+                "Bash(git checkout:*)",
+                "Bash(git switch:*)",
+                "Read",
+                "Glob",
+                "Grep",
+            ]
+        );
+        let mut want: Vec<String> = [
+            "Bash(gh:*)",
+            "Bash(git push:*)",
+            "Bash(git remote:*)",
+            "Bash(git config:*)",
+        ]
+        .map(String::from)
+        .to_vec();
+        for path in [
+            "~/.ssh/**",
+            "~/.aws/**",
+            "~/.config/**",
+            "~/Library/Keychains/**",
+            "~/.muster/**",
+            "//w/.muster/worker.json",
+            "//w/.muster/worker.log",
+            "//w/.muster/repo/**",
+            "//w/.muster/sessions/**",
+            "//w/.muster/worktrees/t-2/**",
+        ] {
+            want.push(format!("Read({path})"));
+            want.push(format!("Edit({path})"));
+        }
+        assert_eq!(strs("deny"), want);
+        // The own worktree is never denied.
+        assert!(!p.to_string().contains("worktrees/t-1"));
+    }
+
+    #[test]
+    fn settings_turn_attribution_off_and_args_accept_edits() {
+        let s = session_settings(Path::new("/x/muster"), Path::new("/tmp/s"), json!({}));
+        assert_eq!(s["attribution"], json!({"commit": "", "pr": ""}));
+        assert!(s["hooks"]["Stop"].is_array());
+        let a = agent_args(Path::new("/s.json"), Path::new("/m.json"), Some("go"));
+        let i = a.iter().position(|x| x == "--permission-mode").unwrap_or(0);
+        assert_eq!(a[i + 1], "acceptEdits");
+    }
+
+    #[test]
+    fn env_never_carries_a_github_token_and_has_an_empty_gh_config() {
+        // Even if a token name were allowlisted, it is not passed.
+        assert!(ENV_ALLOW.iter().all(|k| !ENV_NEVER.contains(k)));
+        let env = session_env(
+            |k| Some(format!("v-{k}")),
+            Path::new("/w/.muster/sessions/s-1/gh"),
+        );
+        let keys: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+        for k in ENV_NEVER {
+            assert!(!keys.contains(k), "{k}");
+        }
+        assert!(env.contains(&(
+            "GH_CONFIG_DIR".to_string(),
+            "/w/.muster/sessions/s-1/gh".to_string()
+        )));
+    }
+
+    #[test]
+    fn preamble_says_who_pushes() {
+        let p = preamble("muster/t-1");
+        for want in [
+            "branch muster/t-1",
+            "Commit your work",
+            "Muster pushes the branch and opens the pull request",
+            "no git remote and no GitHub",
+            "Do not install packages",
+            "origin/muster/<task>",
+            "muster send tool",
+        ] {
+            assert!(p.contains(want), "{want}");
         }
     }
 }

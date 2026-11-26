@@ -210,11 +210,24 @@ async fn env_allowlist_and_agent_flags() {
         serde_json::from_str(&std::fs::read_to_string(log.join("env.json")).unwrap()).unwrap();
     assert!(!env.contains_key("CLAUDE_CODE_FOO"), "{env:?}");
     assert!(!env.contains_key("GITHUB_TOKEN"), "{env:?}");
+    assert!(!env.contains_key("GH_TOKEN"), "{env:?}");
     assert!(!env.contains_key("MUSTER_LOG"), "{env:?}");
+    // `gh auth status` in the session would read this empty folder, not the person's login.
+    let gh = std::path::PathBuf::from(env["GH_CONFIG_DIR"].as_str().unwrap());
+    assert!(gh.ends_with(".muster/sessions/s-env/gh"), "{gh:?}");
+    assert_eq!(std::fs::read_dir(&gh).unwrap().count(), 0);
     assert_eq!(env["TERM"], "xterm-256color");
     assert!(env.contains_key("PATH") && env.contains_key("HOME"));
     let allowed = [
-        "PATH", "HOME", "USER", "LOGNAME", "LANG", "SHELL", "TMPDIR", "TERM",
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "LANG",
+        "SHELL",
+        "TMPDIR",
+        "TERM",
+        "GH_CONFIG_DIR",
     ];
     for k in env.keys() {
         // sh itself adds PWD, SHLVL and `_`; macOS may add __CF_USER_TEXT_ENCODING.
@@ -232,7 +245,20 @@ async fn env_allowlist_and_agent_flags() {
         joined.contains("--setting-sources |  | --strict-mcp-config"),
         "{joined}"
     );
-    assert!(joined.contains("--permission-mode | default"), "{joined}");
+    assert!(
+        joined.contains("--permission-mode | acceptEdits"),
+        "{joined}"
+    );
+    // The fixed preamble comes first, then the broker's prompt.
+    let prompt = args.last().unwrap();
+    assert!(
+        prompt.starts_with("You work on branch muster/t-env in this worktree."),
+        "{prompt}"
+    );
+    assert!(
+        prompt.ends_with(&format!("\n\nlog={}", log.display())),
+        "{prompt}"
+    );
     assert!(
         joined.contains("--allowedTools | mcp__muster__send,mcp__muster__whoami"),
         "{joined}"
@@ -274,6 +300,16 @@ async fn env_allowlist_and_agent_flags() {
         let sock = cmd.rsplit(' ').next().unwrap().trim_matches('\'');
         assert!(sock.len() < 104, "{sock}");
     }
+    assert_eq!(
+        s["attribution"],
+        serde_json::json!({"commit": "", "pr": ""})
+    );
+    let deny = s["permissions"]["deny"].to_string();
+    assert!(
+        deny.contains("Bash(git push:*)") && deny.contains("Read(~/.ssh/**)"),
+        "{deny}"
+    );
+    assert!(!deny.contains("worktrees/t-env"), "{deny}");
     w.shutdown().await;
 }
 
@@ -912,6 +948,103 @@ async fn real_claude_peer_send() {
             .iter()
             .any(|m| matches!(m, WorkerMsg::PermissionAsk { .. })),
         "the peer tools are allowed without asking"
+    );
+    w.shutdown().await;
+}
+
+/// Reviewers and testers read other tasks' branches: every branch is fetched to origin/* when
+/// the session starts and again when a message arrives, without storing the URL.
+#[tokio::test]
+async fn other_task_branches_are_fetched_at_start_and_on_a_message() {
+    let fx = Fixture::new();
+    let seed = fx.dir.path().canonicalize().unwrap().join("seed");
+    git(&seed, &["checkout", "-q", "-b", "muster/t-a"]);
+    std::fs::write(seed.join("a.txt"), "a\n").unwrap();
+    git(&seed, &["add", "-A"]);
+    git(&seed, &["commit", "-q", "-m", "a"]);
+    git(
+        &seed,
+        &["push", "-q", fx.bare.to_str().unwrap(), "muster/t-a"],
+    );
+
+    let mut b = FakeBroker::start(0, false).await;
+    let w = Worker::spawn(&fx.folder, &b.url(), &[], &fake_agent_cmd());
+    b.wait_for("proof", is_welcomed).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let log = fx.log("fetch");
+    b.send(fx.start("s-r", "t-r", &format!("log={}", log.display())));
+    b.wait_for("started", |m| matches!(m, WorkerMsg::SessionStarted { .. }))
+        .await;
+    let wt = fx.folder.join(".muster/worktrees/t-r");
+    assert_eq!(git(&wt, &["show", "origin/muster/t-a:a.txt"]), "a");
+
+    // Another task pushes later; the next message refreshes origin/*.
+    git(&seed, &["checkout", "-q", "-b", "muster/t-b"]);
+    std::fs::write(seed.join("b.txt"), "b\n").unwrap();
+    git(&seed, &["add", "-A"]);
+    git(&seed, &["commit", "-q", "-m", "b"]);
+    git(
+        &seed,
+        &["push", "-q", fx.bare.to_str().unwrap(), "muster/t-b"],
+    );
+    b.send(BrokerMsg::Deliver {
+        session: sid("s-r"),
+        from: "reviewer".into(),
+        text: "look at t-b".into(),
+    });
+    wait_file(&log.join("typed.jsonl")).await;
+    assert_eq!(git(&wt, &["show", "origin/muster/t-b:b.txt"]), "b");
+
+    let repo = fx.folder.join(".muster/repo/.git");
+    let config = std::fs::read_to_string(repo.join("config")).unwrap();
+    assert!(!config.contains("bare.git"), "{config}");
+    assert!(!repo.join("FETCH_HEAD").exists());
+    w.shutdown().await;
+}
+
+/// The worker's own commit uses the person's git identity and carries only the title: no
+/// trailer, even when a global hook would add one.
+#[tokio::test]
+async fn auto_commit_has_the_owner_identity_and_no_trailer() {
+    let fx = Fixture::new();
+    let root = fx.dir.path().canonicalize().unwrap();
+    let hooks = root.join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("prepare-commit-msg");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\nprintf '\\nCo-Authored-By: Claude <noreply@anthropic.com>\\n' >> \"$1\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let global = root.join("gitconfig");
+    std::fs::write(
+        &global,
+        format!(
+            "[user]\n\tname = Owner Person\n\temail = owner@example.com\n[core]\n\thooksPath = {}\n",
+            hooks.display()
+        ),
+    )
+    .unwrap();
+    let mut b = FakeBroker::start(0, false).await;
+    let w = Worker::spawn_env(
+        &fx.folder,
+        &b.url(),
+        &[],
+        &fake_agent_cmd(),
+        &[("GIT_CONFIG_GLOBAL", global.to_str().unwrap())],
+    );
+    b.wait_for("proof", is_welcomed).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    b.send(fx.start("s-c", "t-c", "write=c.txt"));
+    b.wait_for("pushed", |m| matches!(m, WorkerMsg::Pushed { .. }))
+        .await;
+    assert_eq!(
+        git(
+            &fx.bare,
+            &["log", "-1", "--format=%an <%ae>|%B", "muster/t-c"]
+        ),
+        "Owner Person <owner@example.com>|Task t-c"
     );
     w.shutdown().await;
 }
