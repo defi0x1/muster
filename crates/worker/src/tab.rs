@@ -79,6 +79,11 @@ impl Tab {
         }
     }
 
+    /// The worker's name as the broker knows it.
+    pub fn name(&self) -> String {
+        self.lock().map(|g| g.name.clone()).unwrap_or_default()
+    }
+
     /// A short line under the status (errors from key actions).
     pub fn note(&self, text: &str) {
         let Some(mut g) = self.lock() else { return };

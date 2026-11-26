@@ -9,6 +9,7 @@ mod events;
 mod git;
 mod hook;
 mod identity;
+mod mcp;
 mod os;
 mod session;
 mod tab;
@@ -29,6 +30,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 
 pub use hook::{HookArgs, hook_main};
+pub use mcp::{McpArgs, McpError, serve_session};
 
 use crate::conn::{ConnCfg, ConnEvent};
 use crate::session::{Cmd, Ctx, Handle, Spec};
@@ -289,6 +291,7 @@ fn on_broker(
                     git_url: Some(s.git_url),
                     base: Some(s.base),
                     size: pty_size(),
+                    owned_paths: s.owned_paths,
                 },
             );
         }
@@ -297,7 +300,15 @@ fn on_broker(
                 route(sessions, &session, Cmd::Input(b));
             }
         }
-        BrokerMsg::Deliver { session, text, .. } => route(sessions, &session, Cmd::Deliver(text)),
+        BrokerMsg::Deliver {
+            session,
+            from,
+            text,
+        } => route(
+            sessions,
+            &session,
+            Cmd::Deliver(delivered_text(&from, &text)),
+        ),
         BrokerMsg::Decide {
             session,
             approval,
@@ -320,6 +331,16 @@ fn on_broker(
         | BrokerMsg::PairPending { .. }
         | BrokerMsg::Welcome { .. }
         | BrokerMsg::Rejected { .. } => {}
+    }
+}
+
+/// What the agent sees for a Deliver. The person's own note (`You`) is typed as is; a message
+/// from the communicator or a peer says who sent it (the broker sets `from`).
+fn delivered_text(from: &str, text: &str) -> String {
+    if from.is_empty() || from == "You" {
+        text.to_string()
+    } else {
+        format!("[message from {from}] {text}")
     }
 }
 
@@ -367,6 +388,7 @@ fn on_keys(
                                         git_url: None,
                                         base: None,
                                         size,
+                                        owned_paths: Vec::new(),
                                     },
                                 );
                                 ctx.tab.show(Some(&id));

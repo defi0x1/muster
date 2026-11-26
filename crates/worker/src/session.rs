@@ -90,6 +90,8 @@ pub struct Spec {
     pub git_url: Option<String>,
     pub base: Option<String>,
     pub size: (u16, u16),
+    /// Paths the task owns (empty for an own session until it changes files).
+    pub owned_paths: Vec<String>,
 }
 
 /// The worker's handle on a session.
@@ -100,6 +102,8 @@ pub struct Handle {
 enum Ev {
     Cmd(Cmd),
     Hook(Value, oneshot::Sender<String>),
+    /// A peer tool call from `muster mcp --session` on this session's socket.
+    Peer(Value, oneshot::Sender<String>),
     Trust,
     Exited(bool),
 }
@@ -163,20 +167,42 @@ pub fn hook_settings(hook_exe: &Path, sock: &Path) -> Value {
     json!({ "hooks": hooks })
 }
 
-/// The agent's argv after the program: repository agent config off (T-02), our hooks on.
-pub fn agent_args(settings: &Path, prompt: Option<&str>) -> Vec<String> {
+/// The `--mcp-config` file: one server, `<exe> mcp --session --sock <sock>` (peer tools).
+pub fn mcp_config(exe: &Path, sock: &Path) -> Value {
+    json!({"mcpServers": {"muster": {
+        "type": "stdio",
+        "command": exe.to_string_lossy(),
+        "args": ["mcp", "--session", "--sock", sock.to_string_lossy()],
+        "env": {},
+    }}})
+}
+
+/// Peer tools the agent may call without asking.
+const PEER_TOOLS: &str = "mcp__muster__send,mcp__muster__whoami";
+
+/// The agent's argv after the program: repository agent config off (T-02), our hooks and our
+/// peer tools on.
+pub fn agent_args(settings: &Path, mcp: &Path, prompt: Option<&str>) -> Vec<String> {
+    // `--mcp-config` and `--allowedTools` take several values, so a single-value flag
+    // (`--settings`) must come between them and the prompt.
+    let mcp = mcp.to_string_lossy();
+    let settings = settings.to_string_lossy();
     let mut a: Vec<String> = [
         "--setting-sources",
         "",
         "--strict-mcp-config",
+        "--mcp-config",
+        &mcp,
+        "--allowedTools",
+        PEER_TOOLS,
         "--permission-mode",
         "default",
         "--settings",
+        &settings,
     ]
     .iter()
     .map(|s| s.to_string())
     .collect();
-    a.push(settings.to_string_lossy().into_owned());
     if let Some(p) = prompt {
         // A prompt that starts with '-' would be read as a flag.
         a.push(if p.starts_with('-') {
@@ -299,6 +325,11 @@ async fn prepare(ctx: &Arc<Ctx>, spec: &Spec, screen: Screen) -> Result<Parts> {
         &settings,
         serde_json::to_vec_pretty(&hook_settings(&ctx.hook_exe, &sock))?,
     )?;
+    let mcp = sess_dir.join("mcp.json");
+    write_private(
+        &mcp,
+        &serde_json::to_vec_pretty(&mcp_config(&ctx.hook_exe, &sock))?,
+    )?;
     let listener = UnixListener::bind(&sock)?;
     let (events_tx, events_rx) = mpsc::unbounded_channel();
     let listener_task = tokio::spawn(serve_hooks(listener, events_tx.clone()));
@@ -322,7 +353,7 @@ async fn prepare(ctx: &Arc<Ctx>, spec: &Spec, screen: Screen) -> Result<Parts> {
     for a in ctx.agent_cmd.iter().skip(1) {
         cmd.arg(a);
     }
-    for a in agent_args(&settings, spec.prompt.as_deref()) {
+    for a in agent_args(&settings, &mcp, spec.prompt.as_deref()) {
         cmd.arg(a);
     }
     cmd.cwd(&wt);
@@ -393,6 +424,19 @@ async fn prepare(ctx: &Arc<Ctx>, spec: &Spec, screen: Screen) -> Result<Parts> {
         watch_trust,
         listener_task,
     })
+}
+
+/// Write a file only its owner can read (mode 0600).
+fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    f.write_all(data)?;
+    Ok(())
 }
 
 fn read_pty(
@@ -468,7 +512,12 @@ async fn serve_hooks(listener: UnixListener, tx: mpsc::UnboundedSender<Ev>) {
                 return;
             };
             let (reply_tx, reply_rx) = oneshot::channel();
-            if tx.send(Ev::Hook(v, reply_tx)).is_err() {
+            let ev = if v.get(crate::mcp::PEER_KEY).is_some() {
+                Ev::Peer(v, reply_tx)
+            } else {
+                Ev::Hook(v, reply_tx)
+            };
+            if tx.send(ev).is_err() {
                 return;
             }
             let reply = reply_rx.await.unwrap_or_default();
@@ -520,7 +569,7 @@ impl Actor {
             transcript_pos: 0,
             last_pushed: None,
             stopping: false,
-            owned: BTreeSet::new(),
+            owned: spec.owned_paths.into_iter().collect(),
             first_prompt: None,
         }
     }
@@ -589,6 +638,9 @@ impl Actor {
             match ev {
                 Ev::Cmd(c) => self.on_cmd(c).await,
                 Ev::Hook(v, reply) => self.on_hook(v, reply).await,
+                Ev::Peer(v, reply) => {
+                    let _ = reply.send(self.on_peer(&v).to_string());
+                }
                 Ev::Trust => self.on_trust().await,
                 Ev::Exited(ok) => {
                     break if self.stopping {
@@ -672,6 +724,47 @@ impl Actor {
                 }
             }
             Cmd::OwnGit(url) => self.git_url = Some(url),
+        }
+    }
+
+    /// A peer tool call. The sender is this session: nothing in `v` but `to` and `text` is read.
+    fn on_peer(&self, v: &Value) -> Value {
+        let reply = |ok: bool, text: String| json!({"ok": ok, "text": text});
+        match v[crate::mcp::PEER_KEY].as_str() {
+            Some("send") => {
+                let to = v["to"].as_str().unwrap_or("").trim();
+                let text = v["text"].as_str().unwrap_or("").trim();
+                if to.is_empty() || text.is_empty() {
+                    return reply(false, "`to` and `text` are required".into());
+                }
+                if text.len() > MAX_SCREEN_CHUNK {
+                    return reply(false, "The message is too long".into());
+                }
+                if !self.visible() {
+                    return reply(
+                        false,
+                        "This session is not known to the broker yet; change a file first.".into(),
+                    );
+                }
+                tracing::info!(session = %self.id, %to, "peer message");
+                self.out(WorkerMsg::Say {
+                    session: self.id.clone(),
+                    to: to.into(),
+                    text: text.into(),
+                });
+                reply(true, format!("Sent to {to}."))
+            }
+            Some("whoami") => {
+                let me = json!({
+                    "worker": self.ctx.tab.name(),
+                    "session": self.id.0,
+                    "task": self.task.as_ref().map(|t| t.0.clone()),
+                    "branch": self.parts.branch,
+                    "owned_paths": self.owned,
+                });
+                reply(true, me.to_string())
+            }
+            _ => reply(false, "unknown request".into()),
         }
     }
 

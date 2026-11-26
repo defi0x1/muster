@@ -169,7 +169,7 @@ async fn website_approval_events_commit_and_push() {
     // Steering (R-11): Deliver types the text and Enter; the next turn pushes again.
     b.send(BrokerMsg::Deliver {
         session: sid("s-1"),
-        from: "person".into(),
+        from: "You".into(),
         text: "write=second.txt".into(),
     });
     let p2 = b
@@ -233,6 +233,27 @@ async fn env_allowlist_and_agent_flags() {
         "{joined}"
     );
     assert!(joined.contains("--permission-mode | default"), "{joined}");
+    assert!(
+        joined.contains("--allowedTools | mcp__muster__send,mcp__muster__whoami"),
+        "{joined}"
+    );
+    let mcp = &args[args.iter().position(|a| a == "--mcp-config").unwrap() + 1];
+    assert!(!mcp.contains("/worktrees/"), "{mcp}");
+    let mode = std::fs::metadata(mcp).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    let m: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(mcp).unwrap()).unwrap();
+    let servers = m["mcpServers"].as_object().unwrap();
+    assert_eq!(servers.len(), 1);
+    let a = servers["muster"]["args"].as_array().unwrap();
+    assert_eq!(
+        a[..3],
+        [
+            serde_json::json!("mcp"),
+            "--session".into(),
+            "--sock".into()
+        ]
+    );
     let settings = &args[args.iter().position(|a| a == "--settings").unwrap() + 1];
     let s: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(settings).unwrap()).unwrap();
@@ -447,7 +468,7 @@ async fn reconnects_after_broker_restart_and_rebinds_sessions() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     b.send(BrokerMsg::Deliver {
         session: sid("s-re"),
-        from: "person".into(),
+        from: "You".into(),
         text: "hello again".into(),
     });
     b.wait_for("prompt after reconnect", |m| {
@@ -775,5 +796,122 @@ async fn real_claude_website_approval_and_push() {
             .any(|m| matches!(m, WorkerMsg::PermissionAnsweredInTab { .. }))
     );
     assert_eq!(git(&fx.bare, &["show", "muster/t-real2:ok.txt"]), "ok");
+    w.shutdown().await;
+}
+
+#[tokio::test]
+async fn peer_tools_send_and_whoami() {
+    let fx = Fixture::new();
+    let mut b = FakeBroker::start(0, false).await;
+    let w = Worker::spawn(&fx.folder, &b.url(), &[], &fake_agent_cmd());
+    b.wait_for("proof", is_welcomed).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let log = fx.log("mcp");
+    let mut start = fx.start("s-mcp", "t-mcp", &format!("log={} mcp", log.display()));
+    if let BrokerMsg::StartSession(s) = &mut start {
+        s.owned_paths = vec!["src/a.rs".into()];
+    }
+    b.send(start);
+
+    // The Say carries this session's id, whatever the model put in its arguments.
+    let say = b
+        .wait_for("say", |m| matches!(m, WorkerMsg::Say { .. }))
+        .await;
+    assert_eq!(
+        say,
+        WorkerMsg::Say {
+            session: sid("s-mcp"),
+            to: "worker-2".into(),
+            text: "hello peer".into(),
+        }
+    );
+    let deadline = tokio::time::Instant::now() + T;
+    let replies = loop {
+        let r = read_jsonl(&log.join("mcp.jsonl"));
+        if r.len() == 4 {
+            break r;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{r:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let names: Vec<&str> = replies[1]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["send", "whoami"]);
+    assert_eq!(replies[2]["result"]["isError"], false, "{:?}", replies[2]);
+    assert_eq!(replies[3]["result"]["isError"], false, "{:?}", replies[3]);
+    let me: serde_json::Value =
+        serde_json::from_str(replies[3]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(me["session"], "s-mcp");
+    assert_eq!(me["task"], "t-mcp");
+    assert_eq!(me["branch"], "muster/t-mcp");
+    assert_eq!(me["worker"], "test");
+    assert_eq!(me["owned_paths"], serde_json::json!(["src/a.rs"]));
+
+    // A message from a peer is typed with its sender; the person's own note is not wrapped.
+    b.wait_for(
+        "stop",
+        |m| matches!(m, WorkerMsg::Event { event, .. } if event.kind == StepKind::Done),
+    )
+    .await;
+    b.send(BrokerMsg::Deliver {
+        session: sid("s-mcp"),
+        from: "worker-2/t-9".into(),
+        text: "please review".into(),
+    });
+    b.send(BrokerMsg::Deliver {
+        session: sid("s-mcp"),
+        from: "You".into(),
+        text: "thanks".into(),
+    });
+    let deadline = tokio::time::Instant::now() + T;
+    loop {
+        let typed = read_jsonl(&log.join("typed.jsonl"));
+        if typed.len() == 2 {
+            assert_eq!(typed[0], "[message from worker-2/t-9] please review");
+            assert_eq!(typed[1], "thanks");
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{typed:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    w.shutdown().await;
+}
+
+/// Real Claude Code loads our MCP server with our flags and calls `send` without asking.
+/// Run by hand with `-- --ignored`.
+#[tokio::test]
+#[ignore = "runs the real claude CLI (uses quota)"]
+async fn real_claude_peer_send() {
+    let fx = Fixture::new();
+    let mut b = FakeBroker::start(0, false).await;
+    b.timeout = Duration::from_secs(120);
+    let w = Worker::spawn(&fx.folder, &b.url(), &[], "claude --model haiku");
+    b.wait_for("proof", is_welcomed).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    b.send(fx.start(
+        "s-real3",
+        "t-real3",
+        "Use the send tool to tell worker-x hello. Then stop.",
+    ));
+    let say = b
+        .wait_for("say", |m| matches!(m, WorkerMsg::Say { .. }))
+        .await;
+    let WorkerMsg::Say { session, to, text } = say else {
+        unreachable!()
+    };
+    eprintln!("say: {to}: {text}");
+    assert_eq!(session, sid("s-real3"));
+    assert_eq!(to, "worker-x");
+    assert!(text.to_lowercase().contains("hello"), "{text}");
+    assert!(
+        !b.seen
+            .iter()
+            .any(|m| matches!(m, WorkerMsg::PermissionAsk { .. })),
+        "the peer tools are allowed without asking"
+    );
     w.shutdown().await;
 }

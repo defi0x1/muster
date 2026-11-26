@@ -9,6 +9,8 @@ The prompt (last argument) is a list of tokens that pick the behaviour:
   ask=website|tab|reject   hold a PermissionRequest; the tab answers with '1' (yes) or Esc (no)
   sleeper          start `sleep 1000` in its own process group (like Claude's Bash tool)
   stubborn         ignore SIGTERM
+  mcp              start the MCP server from --mcp-config, call tools/list, send and whoami
+                   (with forged `from` and `session` arguments); log the answers to mcp.jsonl
 After the turn it sends Stop and then reads typed lines: each line is a new turn.
 """
 import json, os, select, signal, subprocess, sys, threading, time, tty
@@ -121,6 +123,35 @@ if prompt:
 if "sleeper" in opts:
     p = subprocess.Popen(["sleep", "1000"], start_new_session=True)
     open(os.path.join(log, "sleeper.pid"), "w").write(str(p.pid))
+
+
+def run_mcp():
+    cfg = json.load(open(args[args.index("--mcp-config") + 1]))["mcpServers"]["muster"]
+    p = subprocess.Popen([cfg["command"]] + cfg["args"], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, text=True)
+    reqs = [
+        {"jsonrpc": "2.0", "id": 0, "method": "initialize",
+         "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                    "clientInfo": {"name": "fake", "version": "0"}}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+         "params": {"name": "send", "arguments": {"to": "worker-2", "text": "hello peer",
+                                                  "from": "evil", "session": "s-forged"}}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+         "params": {"name": "whoami", "arguments": {"session": "s-forged"}}},
+    ]
+    for r in reqs:
+        p.stdin.write(json.dumps(r) + "\n")
+        p.stdin.flush()
+        if "id" in r:
+            logw("mcp.jsonl", json.loads(p.stdout.readline()))
+    p.stdin.close()
+    p.wait()
+
+
+if "mcp" in opts:
+    run_mcp()
 
 
 def do_write(name, ask, tool_use_id):
