@@ -50,6 +50,10 @@ pub fn router(b: Broker) -> Router {
         .route("/api/sessions/{id}/control", post(session_control))
         .route("/api/sessions/{id}/screen", get(screen_ws))
         .route("/api/audit", get(audit))
+        .route("/api/c/workers", get(c_workers))
+        .route("/api/c/tasks", get(c_tasks))
+        .route("/api/c/plans", post(c_plan))
+        .route("/api/c/send", post(c_send))
         .route_layer(middleware::from_fn_with_state(b.clone(), authenticate));
     Router::new()
         .merge(open)
@@ -294,11 +298,27 @@ impl Broker {
     /// Store a plan the communicator proposed, after checking it: workers exist and the tasks'
     /// owned paths do not overlap (docs/design/alpha.md, Communicator).
     pub async fn propose_plan(&self, summary: &str, tasks: Vec<PlanTask>) -> Result<Plan, String> {
+        if tasks.is_empty() {
+            return Err("A plan needs at least one task".into());
+        }
         {
             let st = self.state();
+            let none = TaskId(String::new());
+            let running = st.running_paths(&none);
             for t in &tasks {
                 if !st.workers.contains_key(&t.worker) {
                     return Err(format!("No worker {}", t.worker));
+                }
+                if t.owned_paths.is_empty() {
+                    return Err(format!("{} owns no paths", t.title));
+                }
+                for p in &t.owned_paths {
+                    if let Some(q) = running.iter().find(|q| overlaps(p, q)) {
+                        return Err(format!(
+                            "{} owns {p}, which a running task owns ({q})",
+                            t.title
+                        ));
+                    }
                 }
             }
         }
@@ -620,4 +640,200 @@ struct AuditQuery {
 
 async fn audit(State(b): State<Broker>, Query(q): Query<AuditQuery>) -> Json<Vec<AuditEvent>> {
     Json(b.0.audit.after(q.after.unwrap_or(0), 500))
+}
+
+/// One task of a plan as the communicator writes it: the worker by name or id.
+#[derive(Deserialize)]
+struct CPlanTask {
+    title: String,
+    goal: String,
+    worker: String,
+    reason: String,
+    owned_paths: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct CPlan {
+    summary: String,
+    tasks: Vec<CPlanTask>,
+}
+
+#[derive(Deserialize)]
+struct CSend {
+    to: String,
+    text: String,
+}
+
+/// The communicator's tools (`muster mcp --communicator`): bearer token only, every call audited.
+async fn c_allow(b: &Broker, caller: Caller, tool: &str) -> Result<(), Fail> {
+    b.allow(caller, Action::CommunicatorTool, tool).await?;
+    b.record(
+        "communicator",
+        &format!("communicator.{tool}"),
+        tool,
+        "kept",
+        Some(policy::api(caller, Action::CommunicatorTool).rule),
+    )
+    .await;
+    Ok(())
+}
+
+/// GET `/api/c/workers`: name, state, role, folder and running sessions of each paired worker.
+async fn c_workers(
+    State(b): State<Broker>,
+    Extension(caller): Extension<Caller>,
+) -> Res<serde_json::Value> {
+    c_allow(&b, caller, "list_workers").await?;
+    let st = b.state();
+    let workers: Vec<_> = st
+        .workers
+        .values()
+        .map(|w| {
+            let sessions: Vec<_> = st
+                .sessions
+                .values()
+                .filter(|s| s.info.worker == w.worker.id && s.info.state != SessionState::Ended)
+                .map(|s| serde_json::json!({"id": s.info.id, "task": s.info.task, "state": s.info.state}))
+                .collect();
+            serde_json::json!({
+                "id": w.worker.id,
+                "name": w.worker.name,
+                "state": w.worker.state,
+                "role": w.worker.role,
+                "folder": w.worker.folder,
+                "sessions": sessions,
+            })
+        })
+        .collect();
+    Ok(Json(serde_json::Value::Array(workers)))
+}
+
+/// GET `/api/c/tasks`: id, title, status, worker, branch and pull request of each task.
+async fn c_tasks(
+    State(b): State<Broker>,
+    Extension(caller): Extension<Caller>,
+) -> Res<serde_json::Value> {
+    c_allow(&b, caller, "list_tasks").await?;
+    let st = b.state();
+    let tasks: Vec<_> = st
+        .tasks
+        .values()
+        .map(|t| {
+            let worker = t.worker.as_ref().map(|w| {
+                st.workers
+                    .get(w)
+                    .map_or(w.0.clone(), |r| r.worker.name.clone())
+            });
+            serde_json::json!({
+                "id": t.id,
+                "title": t.title,
+                "status": t.status,
+                "worker": worker,
+                "branch": t.branch,
+                "owned_paths": t.owned_paths,
+                "pull_request": t.pull_request.as_ref().map(|p| &p.url),
+            })
+        })
+        .collect();
+    Ok(Json(serde_json::Value::Array(tasks)))
+}
+
+/// POST `/api/c/plans`: check and store a plan; 400 with the reason when it is not valid.
+async fn c_plan(
+    State(b): State<Broker>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<CPlan>,
+) -> Res<Plan> {
+    c_allow(&b, caller, "propose_plan").await?;
+    let tasks = {
+        let st = b.state();
+        let mut tasks = Vec::with_capacity(body.tasks.len());
+        for t in body.tasks {
+            let Some((Target::Worker(worker), _)) = st.resolve(&t.worker) else {
+                let known: Vec<_> = st
+                    .workers
+                    .values()
+                    .map(|w| w.worker.name.as_str())
+                    .collect();
+                return Err(fail(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "No paired worker named {}. Paired workers: {}",
+                        t.worker,
+                        if known.is_empty() {
+                            "none".into()
+                        } else {
+                            known.join(", ")
+                        }
+                    ),
+                ));
+            };
+            if t.reason.trim().is_empty() {
+                return Err(fail(
+                    StatusCode::BAD_REQUEST,
+                    format!("{}: say why you chose {}", t.title, t.worker),
+                ));
+            }
+            tasks.push(PlanTask {
+                title: t.title,
+                goal: t.goal,
+                worker,
+                reason: t.reason,
+                owned_paths: t.owned_paths,
+            });
+        }
+        tasks
+    };
+    match b.propose_plan(&body.summary, tasks).await {
+        Ok(plan) => Ok(Json(plan)),
+        Err(e) => {
+            b.record("communicator", "plan.refused", "plan", "kept", None)
+                .await;
+            Err(fail(StatusCode::BAD_REQUEST, e))
+        }
+    }
+}
+
+/// POST `/api/c/send`: relay a message to a worker, a session or a task. The sender is always
+/// "communicator", set here from the token.
+async fn c_send(
+    State(b): State<Broker>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<CSend>,
+) -> Res<Message> {
+    c_allow(&b, caller, "send").await?;
+    let text = body.text.trim();
+    if text.is_empty() {
+        return Err(fail(StatusCode::BAD_REQUEST, "Nothing to send"));
+    }
+    if text.len() > MAX_SCREEN_CHUNK {
+        return Err(fail(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "The message is too long",
+        ));
+    }
+    let resolved = b.state().resolve(&body.to);
+    let (target, display) = match resolved {
+        Some((Target::Communicator, _)) => {
+            return Err(fail(StatusCode::BAD_REQUEST, "You are the communicator"));
+        }
+        Some(x) => x,
+        None => {
+            return Err(fail(
+                StatusCode::NOT_FOUND,
+                format!("No worker, session or task named {}", body.to),
+            ));
+        }
+    };
+    b.record(
+        "communicator",
+        "message.send",
+        &display,
+        "passes through",
+        None,
+    )
+    .await;
+    Ok(Json(
+        b.deliver("communicator", target, &display, text).await,
+    ))
 }

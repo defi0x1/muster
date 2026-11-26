@@ -21,6 +21,8 @@ pub enum Action {
     MergeTask,
     WorkerSettings,
     Control,
+    /// The communicator's own tools under `/api/c/...` (list, propose a plan, send).
+    CommunicatorTool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +34,10 @@ pub struct Decision {
 /// An API call. The communicator is denied by default: only reads, chat and stopping a task.
 pub fn api(caller: Caller, action: Action) -> Decision {
     match (caller, action) {
+        (Caller::Person, Action::CommunicatorTool) => Decision {
+            allow: false,
+            rule: "communicator-tools.bearer-only",
+        },
         (Caller::Person, _) => Decision {
             allow: true,
             rule: "person.signed-in",
@@ -39,6 +45,10 @@ pub fn api(caller: Caller, action: Action) -> Decision {
         (Caller::Communicator, Action::Read | Action::Say | Action::StopTask) => Decision {
             allow: true,
             rule: "communicator.read-and-say",
+        },
+        (Caller::Communicator, Action::CommunicatorTool) => Decision {
+            allow: true,
+            rule: "communicator.tools",
         },
         (Caller::Communicator, _) => Decision {
             allow: false,
@@ -75,5 +85,7 @@ mod tests {
             assert!(api(Caller::Person, a).allow, "{a:?}");
         }
         assert!(api(Caller::Communicator, Action::Read).allow);
+        assert!(api(Caller::Communicator, Action::CommunicatorTool).allow);
+        assert!(!api(Caller::Person, Action::CommunicatorTool).allow);
     }
 }

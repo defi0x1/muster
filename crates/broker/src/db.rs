@@ -14,6 +14,8 @@ pub const PLAN: &str = "plan";
 pub const APPROVAL: &str = "approval";
 pub const MESSAGE: &str = "message";
 pub const QUEUED: &str = "queued";
+/// The communicator's conversation id (one per workspace).
+pub const COMMUNICATOR: &str = "communicator";
 
 pub struct Db(SqlitePool);
 

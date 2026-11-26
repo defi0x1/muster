@@ -23,11 +23,17 @@ pub struct TestBroker {
     pub broker: Broker,
     pub port: u16,
     pub cookie: String,
+    pub dir: std::path::PathBuf,
 }
 
 pub async fn start() -> TestBroker {
+    start_with(Config::new).await
+}
+
+/// A broker whose config is made from its data folder.
+pub async fn start_with(config: impl FnOnce(std::path::PathBuf) -> Config) -> TestBroker {
     let dir = std::env::temp_dir().join(format!("muster-test-{}", rand::random::<u64>()));
-    let broker = Broker::open(Config::new(dir)).await.unwrap();
+    let broker = Broker::open(config(dir.clone())).await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let b = broker.clone();
@@ -36,6 +42,7 @@ pub async fn start() -> TestBroker {
         broker,
         port,
         cookie: String::new(),
+        dir,
     };
     let (status, headers, _) = tb.http("GET", "/api/auth/github/callback", &[], "").await;
     assert_eq!(status, 303);

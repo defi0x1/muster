@@ -7,6 +7,7 @@ pub mod communicator;
 mod db;
 pub mod forge;
 pub mod lease;
+pub mod mcp;
 pub mod policy;
 mod registry;
 mod relay;
@@ -23,7 +24,9 @@ use muster_proto::{MessageId, TaskId};
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 
-pub use communicator::{Communicator, StubCommunicator};
+pub use communicator::{
+    ClaudeCommunicator, Communicator, Settings as CommunicatorSettings, StubCommunicator,
+};
 pub use forge::{Forge, StubForge};
 
 use audit::Audit;
