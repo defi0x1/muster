@@ -1,0 +1,33 @@
+<svg class="wall" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+<defs>
+<linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f4907a"/><stop offset=".28" stop-color="#e096a3"/><stop offset=".55" stop-color="#a893c6"/><stop offset="1" stop-color="#7d83b9"/></linearGradient>
+<linearGradient id="lit" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffb26b"/><stop offset=".5" stop-color="#f4733f"/><stop offset="1" stop-color="#c8492b"/></linearGradient>
+<linearGradient id="body" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4b4a63"/><stop offset=".6" stop-color="#34364d"/><stop offset="1" stop-color="#23222f"/></linearGradient>
+<linearGradient id="snow" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#eaf0fa"/><stop offset="1" stop-color="#9fb0d4"/></linearGradient>
+<linearGradient id="rock" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a3128"/><stop offset="1" stop-color="#1a0f0d"/></linearGradient>
+<filter id="soft"><feGaussianBlur stdDeviation=".9"/></filter>
+<filter id="cloud" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="28"/></filter>
+<filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".9" numOctaves="2" seed="4"/><feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .55 0"/></filter>
+<radialGradient id="vig" cx=".5" cy=".45" r=".8"><stop offset=".6" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#150a1c" stop-opacity=".45"/></radialGradient>
+</defs>
+<rect width="1440" height="900" fill="url(#sky)"/>
+<g filter="url(#cloud)"><ellipse cx="260" cy="90" rx="320" ry="70" fill="#ffa088" opacity=".85"/><ellipse cx="900" cy="30" rx="260" ry="46" fill="#ff9a7a" opacity=".8"/><ellipse cx="1150" cy="250" rx="300" ry="80" fill="#6d5aa5" opacity=".75"/><ellipse cx="760" cy="150" rx="200" ry="40" fill="#8a6ea8" opacity=".6"/><ellipse cx="1330" cy="170" rx="140" ry="40" fill="#e6b2c8" opacity=".6"/></g>
+<g filter="url(#soft)">
+<polygon fill="url(#body)" points="0,380 70,372 230,260 300,235 330,225 420,215 540,178 600,205 660,285 700,300 790,295 850,360 930,375 1040,440 1160,515 1230,470 1290,480 1400,490 1440,500 1440,900 0,900"/>
+<polygon fill="url(#snow)" opacity=".9" points="0,400 120,430 230,520 120,560 0,520"/>
+<polygon fill="url(#snow)" opacity=".85" points="680,300 760,420 720,540 690,420"/>
+<polygon fill="url(#snow)" opacity=".85" points="1160,520 1290,590 1440,700 1440,560 1300,500"/>
+<polygon fill="url(#snow)" opacity=".7" points="870,560 960,600 1050,700 940,690"/>
+<polygon fill="url(#lit)" points="420,215 540,178 600,205 650,290 600,330 520,270 470,250"/>
+<polygon fill="url(#lit)" points="230,260 300,235 330,225 300,320 240,380 170,390 80,380"/>
+<polygon fill="url(#lit)" points="290,420 350,330 420,420 490,470 560,430 640,480 700,560 770,665 640,640 560,520 450,520"/>
+<polygon fill="url(#lit)" points="730,300 790,295 850,360 900,380 840,440 780,380"/>
+<polygon fill="url(#lit)" points="840,430 930,375 1040,440 1050,520 980,500 900,470"/>
+<polygon fill="url(#lit)" points="1000,700 1080,740 1160,830 1240,880 1100,870 960,760"/>
+<polygon fill="url(#lit)" opacity=".9" points="1180,500 1230,470 1290,480 1330,540 1240,530"/>
+<polygon fill="url(#lit)" opacity=".85" points="1340,490 1400,490 1440,520 1440,600 1380,560"/>
+</g>
+<polygon fill="url(#rock)" points="0,640 60,600 160,560 260,540 340,520 420,540 500,600 560,680 640,780 720,900 0,900"/>
+<rect width="1440" height="900" filter="url(#grain)" opacity=".18"/>
+<rect width="1440" height="900" fill="url(#vig)"/>
+</svg>
