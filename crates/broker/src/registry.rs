@@ -369,6 +369,7 @@ impl Broker {
         }
         self.record(&worker.0, "worker.disconnect", &worker.0, "kept", None)
             .await;
+        self.revoke_if_gone(worker);
     }
 }
 

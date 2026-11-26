@@ -190,8 +190,10 @@ def do_write(name, ask, tool_use_id):
             threading.Thread(target=finish, daemon=True).start()
         if allowed is False:
             with open(transcript, "a") as f:
-                f.write(json.dumps({"type": "user", "toolUseResult": "rejected",
-                                    "toolDenialKind": "user-rejected"}) + "\n")
+                f.write(json.dumps({"type": "user", "message": {"role": "user", "content": [
+                    {"type": "tool_result", "content": "rejected", "is_error": True,
+                     "tool_use_id": tool_use_id}]},
+                    "toolUseResult": "rejected", "toolDenialKind": "user-rejected"}) + "\n")
             out("Rejected.\n")
             return False
     with open(os.path.join(cwd, name), "w") as f:

@@ -38,17 +38,14 @@ pub const ENV_NEVER: &[&str] = &[
     "GITHUB_ENTERPRISE_TOKEN",
 ];
 
-/// Bash commands the agent may run without asking (git on its own branch, nothing else).
+/// Bash commands the agent may run without asking: these exact command lines, no options added
+/// (a prefix rule would let `git diff --no-index`, `git log --output=` or `git commit -F` read and
+/// write outside the worktree). Everything else asks on the website or in the tab.
 const ALLOW_BASH: &[&str] = &[
     "git status",
-    "git log",
     "git diff",
-    "git show",
-    "git add",
-    "git commit",
-    "git branch",
-    "git checkout",
-    "git switch",
+    "git diff --stat",
+    "git log --oneline -20",
 ];
 
 /// Bash commands the agent may never run: Muster pushes and talks to GitHub, not the agent.
@@ -86,6 +83,10 @@ const HOOK_EVENTS: &[&str] = &[
     "Stop",
     "SessionEnd",
 ];
+
+/// Set to the session id in the agent's environment; Stop kills every process that still carries
+/// it, including ones that left the process tree.
+const SESSION_ENV: &str = "MUSTER_SESSION";
 
 /// Wait after SIGTERM before SIGKILL (stop rule).
 const STOP_GRACE: Duration = Duration::from_secs(3);
@@ -135,6 +136,8 @@ pub struct Spec {
     pub size: (u16, u16),
     /// Paths the task owns (empty for an own session until it changes files).
     pub owned_paths: Vec<String>,
+    /// The login the broker lent, if any (ADR-026).
+    pub login: crate::lease::Login,
 }
 
 /// The worker's handle on a session.
@@ -219,12 +222,16 @@ pub fn session_settings(hook_exe: &Path, sock: &Path, permissions: Value) -> Val
     v
 }
 
-/// Permission rules for one session. `muster_dir` is this worker's `<folder>/.muster`;
-/// `other_worktrees` are the other sessions' worktrees there. Deny beats allow, so the own
-/// worktree (inside `muster_dir`) is left out of the deny list rather than excepted.
-pub fn permissions(muster_dir: &Path, other_worktrees: &[PathBuf]) -> Value {
-    let mut allow: Vec<String> = ALLOW_BASH.iter().map(|c| format!("Bash({c}:*)")).collect();
-    allow.extend(["Read", "Glob", "Grep"].map(String::from));
+/// Permission rules for one session. `muster_dir` is this worker's `<folder>/.muster`.
+///
+/// The file tools refuse paths outside the working directory (the worktree), which also covers
+/// other sessions' worktrees, including ones made later: `permissions.blockReadsOutsideWorkingDirectories`
+/// and `permissions.blockWritesOutsideWorkingDirectories` (code.claude.com/docs/en/permissions,
+/// "Block file-tool reads and writes outside the working directories"; writes need Claude Code
+/// 2.1.314 or later). The deny rules stay for the secrets, should a file tool reach them anyway.
+pub fn permissions(muster_dir: &Path) -> Value {
+    // No `:*`: a rule without it matches that exact command only.
+    let allow: Vec<String> = ALLOW_BASH.iter().map(|c| format!("Bash({c})")).collect();
     let mut deny: Vec<String> = DENY_BASH.iter().map(|c| format!("Bash({c}:*)")).collect();
     // `//` starts an absolute path in a rule.
     let abs = |p: &Path| format!("/{}", p.to_string_lossy());
@@ -235,13 +242,17 @@ pub fn permissions(muster_dir: &Path, other_worktrees: &[PathBuf]) -> Value {
         abs(&muster_dir.join("repo")) + "/**",
         abs(&muster_dir.join("sessions")) + "/**",
     ]);
-    paths.extend(other_worktrees.iter().map(|w| abs(w) + "/**"));
     for p in &paths {
         // Edit rules cover Write too.
         deny.push(format!("Read({p})"));
         deny.push(format!("Edit({p})"));
     }
-    json!({"allow": allow, "deny": deny})
+    json!({
+        "allow": allow,
+        "deny": deny,
+        "blockReadsOutsideWorkingDirectories": true,
+        "blockWritesOutsideWorkingDirectories": true,
+    })
 }
 
 /// The `--mcp-config` file: one server, `<exe> mcp --session --sock <sock>` (peer tools).
@@ -400,17 +411,18 @@ async fn prepare(ctx: &Arc<Ctx>, spec: &Spec, screen: Screen) -> Result<Parts> {
     // An empty gh config: `gh` in the session never sees the person's GitHub login.
     let gh_dir = sess_dir.join("gh");
     std::fs::create_dir_all(&gh_dir)?;
-    let others: Vec<PathBuf> = std::fs::read_dir(ctx.worktrees())?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p != &wt)
-        .collect();
+    // A lent login gets its own empty Claude config folder, so this computer's login is unused.
+    let claude_dir = sess_dir.join("claude");
+    if spec.login.lent() {
+        crate::lease::prepare_config_dir(&claude_dir)?;
+    }
     let settings = sess_dir.join("settings.json");
-    std::fs::write(
+    write_private(
         &settings,
-        serde_json::to_vec_pretty(&session_settings(
+        &serde_json::to_vec_pretty(&session_settings(
             &ctx.hook_exe,
             &sock,
-            permissions(&ctx.muster_dir, &others),
+            permissions(&ctx.muster_dir),
         ))?,
     )?;
     let mcp = sess_dir.join("mcp.json");
@@ -419,8 +431,15 @@ async fn prepare(ctx: &Arc<Ctx>, spec: &Spec, screen: Screen) -> Result<Parts> {
         &serde_json::to_vec_pretty(&mcp_config(&ctx.hook_exe, &sock))?,
     )?;
     let listener = UnixListener::bind(&sock)?;
+    // Every hook and MCP request must carry this; the agent gets it in its environment.
+    let token = short_hex(16);
     let (events_tx, events_rx) = mpsc::unbounded_channel();
-    let listener_task = tokio::spawn(serve_hooks(listener, events_tx.clone()));
+    let listener_task = tokio::spawn(serve_hooks(
+        listener,
+        events_tx.clone(),
+        token.clone(),
+        spec.id.clone(),
+    ));
 
     // The agent in a pty: cwd = worktree, empty environment plus the allowlist.
     let (cols, rows) = spec.size;
@@ -453,6 +472,11 @@ async fn prepare(ctx: &Arc<Ctx>, spec: &Spec, screen: Screen) -> Result<Parts> {
     for (k, v) in session_env(|k| std::env::var(k).ok(), &gh_dir) {
         cmd.env(k, v);
     }
+    for (k, v) in spec.login.env(&claude_dir) {
+        cmd.env(k, v);
+    }
+    cmd.env(crate::hook::TOKEN_ENV, &token);
+    cmd.env(SESSION_ENV, &spec.id.0);
     let mut child = pair
         .slave
         .spawn_command(cmd)
@@ -602,10 +626,22 @@ fn write_pty(mut w: Box<dyn Write + Send>, rx: std::sync::mpsc::Receiver<PtyOp>)
     }
 }
 
-/// One connection per hook run: read one JSON line, hand it to the actor, write its reply.
-async fn serve_hooks(listener: UnixListener, tx: mpsc::UnboundedSender<Ev>) {
+/// Equal, without stopping at the first different byte.
+fn same_token(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+/// One connection per hook run: read one JSON line, check its token (any other connection is
+/// refused and logged), hand it to the actor, write its reply.
+async fn serve_hooks(
+    listener: UnixListener,
+    tx: mpsc::UnboundedSender<Ev>,
+    token: String,
+    id: SessionId,
+) {
+    let token = Arc::new(token);
     while let Ok((stream, _)) = listener.accept().await {
-        let tx = tx.clone();
+        let (tx, token, id) = (tx.clone(), token.clone(), id.clone());
         tokio::spawn(async move {
             let (r, mut w) = stream.into_split();
             let mut line = String::new();
@@ -613,9 +649,20 @@ async fn serve_hooks(listener: UnixListener, tx: mpsc::UnboundedSender<Ev>) {
             if r.read_line(&mut line).await.is_err() {
                 return;
             }
-            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            let Ok(mut v) = serde_json::from_str::<Value>(&line) else {
                 return;
             };
+            let given = v
+                .as_object_mut()
+                .and_then(|o| o.remove(crate::hook::TOKEN_KEY));
+            if !given
+                .as_ref()
+                .and_then(Value::as_str)
+                .is_some_and(|t| same_token(t, &token))
+            {
+                tracing::warn!(session = %id, "refused a socket connection without the session token");
+                return;
+            }
             let (reply_tx, reply_rx) = oneshot::channel();
             let ev = if v.get(crate::mcp::PEER_KEY).is_some() {
                 Ev::Peer(v, reply_tx)
@@ -633,6 +680,7 @@ async fn serve_hooks(listener: UnixListener, tx: mpsc::UnboundedSender<Ev>) {
 }
 
 struct Pending {
+    /// From the matched PreToolUse; a tab rejection is found by it in the transcript.
     tool_use_id: Option<String>,
     reply: oneshot::Sender<String>,
 }
@@ -650,7 +698,10 @@ struct Actor {
     pre: VecDeque<Value>,
     approvals: HashMap<ApprovalId, Pending>,
     transcript: Option<PathBuf>,
+    /// Where the transcript is read from: its length when the first open approval opened.
     transcript_pos: u64,
+    /// Delivers held while an approval is open (typed keys would answer the dialog).
+    held: VecDeque<String>,
     last_pushed: Option<String>,
     stopping: bool,
     owned: BTreeSet<String>,
@@ -672,6 +723,7 @@ impl Actor {
             approvals: HashMap::new(),
             transcript: None,
             transcript_pos: 0,
+            held: VecDeque::new(),
             last_pushed: None,
             stopping: false,
             owned: spec.owned_paths.into_iter().collect(),
@@ -780,20 +832,18 @@ impl Actor {
                         tracing::warn!(session = %self.id, error = %e, "fetch before a message failed");
                     }
                 }
-                // R-11: type it like a person; Claude queues typed input while busy.
-                let clean: String = text
-                    .chars()
-                    .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
-                    .filter(|c| !c.is_control())
-                    .collect();
-                let _ = self.parts.pty.send(PtyOp::Bytes(clean.into_bytes()));
-                let _ = self.parts.pty.send(PtyOp::Pause(400));
-                let _ = self.parts.pty.send(PtyOp::Bytes(b"\r".to_vec()));
+                // A permission dialog is open: its keys would answer it. Type after it closes.
+                if self.approvals.is_empty() {
+                    self.type_message(&text);
+                } else {
+                    self.held.push_back(text);
+                }
             }
             Cmd::Decide { approval, allow } => match self.approvals.remove(&approval) {
                 Some(p) => {
                     let _ = p.reply.send(events::permission_reply(allow));
                     self.set_state("working");
+                    self.release_held();
                 }
                 None => {
                     tracing::info!(session = %self.id, %approval, "late or unknown decision ignored")
@@ -836,6 +886,28 @@ impl Actor {
                 }
             }
             Cmd::OwnGit(url) => self.git_url = Some(url),
+        }
+    }
+
+    /// R-11: type a message like a person; Claude queues typed input while busy.
+    fn type_message(&self, text: &str) {
+        let clean: String = text
+            .chars()
+            .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+            .filter(|c| !c.is_control())
+            .collect();
+        let _ = self.parts.pty.send(PtyOp::Bytes(clean.into_bytes()));
+        let _ = self.parts.pty.send(PtyOp::Pause(400));
+        let _ = self.parts.pty.send(PtyOp::Bytes(b"\r".to_vec()));
+    }
+
+    /// Type the messages held while an approval was open, once none is.
+    fn release_held(&mut self) {
+        if !self.approvals.is_empty() {
+            return;
+        }
+        while let Some(t) = self.held.pop_front() {
+            self.type_message(&t);
         }
     }
 
@@ -887,6 +959,11 @@ impl Actor {
         self.stopping = true;
         self.set_state("stopping");
         os::kill_tree(self.parts.pid, STOP_GRACE).await;
+        // Processes that left the tree (double fork, setsid) still carry the session's tag.
+        let left = os::kill_tagged(SESSION_ENV, &self.id.0).await;
+        if !left.is_empty() {
+            tracing::warn!(session = %self.id, ?left, "processes left after stop");
+        }
         // The waiter thread reports the exit; if it never does, end anyway.
         let tx = self.parts.events_tx.clone();
         tokio::spawn(async move {
@@ -896,8 +973,14 @@ impl Actor {
     }
 
     async fn on_trust(&mut self) {
-        // Only for worktrees this worker made; any other folder is a real trust decision.
-        let ours = self.parts.wt.starts_with(self.ctx.worktrees());
+        // Only for worktrees this worker made; any other folder is a real trust decision. Compare
+        // real paths, so a symlink out of the worktrees folder does not count.
+        let root = self.ctx.worktrees().canonicalize().ok();
+        let cwd = self.parts.wt.canonicalize().ok();
+        let ours = match (root, cwd) {
+            (Some(root), Some(cwd)) => cwd != root && cwd.starts_with(&root),
+            _ => false,
+        };
         if ours {
             tracing::info!(session = %self.id, "answering folder trust dialog");
             let _ = self.parts.pty.send(PtyOp::Pause(300));
@@ -965,6 +1048,14 @@ impl Actor {
                         tool: events::tool_name(&v).to_string(),
                         summary: events::tool_summary(&v),
                     });
+                    if self.approvals.is_empty() {
+                        // Only lines written from now on can answer this approval.
+                        self.transcript_pos = self
+                            .transcript
+                            .as_ref()
+                            .and_then(|t| std::fs::metadata(t).ok())
+                            .map_or(0, |m| m.len());
+                    }
                     self.approvals
                         .insert(approval, Pending { tool_use_id, reply });
                     self.set_state("needs you");
@@ -1016,6 +1107,7 @@ impl Actor {
                 allowed,
             });
             self.set_state("working");
+            self.release_held();
         }
     }
 
@@ -1026,8 +1118,9 @@ impl Actor {
         }
     }
 
-    /// Look for a tab rejection in the transcript (SP-2: `toolDenialKind: "user-rejected"` or the
-    /// interrupt line). Only while an approval is open.
+    /// Look for a tab rejection in the transcript (SP-2): a JSON line written since the approval
+    /// opened with `toolDenialKind: "user-rejected"` and a `tool_result` for the pending
+    /// tool_use_id. Only while an approval is open.
     fn tail_transcript(&mut self) {
         let Some(path) = self.transcript.clone() else {
             return;
@@ -1049,12 +1142,25 @@ impl Actor {
             return;
         };
         self.transcript_pos += last_nl as u64 + 1;
-        let rejected = s[..last_nl].lines().any(|l| {
-            l.contains("\"user-rejected\"")
-                || l.contains("[Request interrupted by user for tool use]")
-        });
-        if rejected {
-            self.answered_in_tab_all(false);
+        let mut rejected: Vec<String> = vec![];
+        for l in s[..last_nl].lines() {
+            let Ok(v) = serde_json::from_str::<Value>(l) else {
+                continue;
+            };
+            if v["toolDenialKind"] != "user-rejected" {
+                continue;
+            }
+            let ids = v["message"]["content"].as_array().into_iter().flatten();
+            rejected.extend(ids.filter_map(|c| c["tool_use_id"].as_str().map(str::to_string)));
+        }
+        let hit: Vec<ApprovalId> = self
+            .approvals
+            .iter()
+            .filter(|(_, p)| p.tool_use_id.as_ref().is_some_and(|t| rejected.contains(t)))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for a in hit {
+            self.answered_in_tab(&a, false);
         }
     }
 
@@ -1149,7 +1255,7 @@ mod tests {
     #[test]
     fn permissions_are_exactly_these_rules() {
         let m = Path::new("/w/.muster");
-        let p = permissions(m, &[m.join("worktrees/t-2")]);
+        let p = permissions(m);
         let strs = |k: &str| -> Vec<String> {
             p[k].as_array()
                 .map(|a| {
@@ -1162,18 +1268,10 @@ mod tests {
         assert_eq!(
             strs("allow"),
             [
-                "Bash(git status:*)",
-                "Bash(git log:*)",
-                "Bash(git diff:*)",
-                "Bash(git show:*)",
-                "Bash(git add:*)",
-                "Bash(git commit:*)",
-                "Bash(git branch:*)",
-                "Bash(git checkout:*)",
-                "Bash(git switch:*)",
-                "Read",
-                "Glob",
-                "Grep",
+                "Bash(git status)",
+                "Bash(git diff)",
+                "Bash(git diff --stat)",
+                "Bash(git log --oneline -20)",
             ]
         );
         let mut want: Vec<String> = [
@@ -1194,14 +1292,15 @@ mod tests {
             "//w/.muster/worker.log",
             "//w/.muster/repo/**",
             "//w/.muster/sessions/**",
-            "//w/.muster/worktrees/t-2/**",
         ] {
             want.push(format!("Read({path})"));
             want.push(format!("Edit({path})"));
         }
         assert_eq!(strs("deny"), want);
-        // The own worktree is never denied.
-        assert!(!p.to_string().contains("worktrees/t-1"));
+        assert_eq!(p["blockReadsOutsideWorkingDirectories"], true);
+        assert_eq!(p["blockWritesOutsideWorkingDirectories"], true);
+        // No worktree is denied by name: the block keys cover the others.
+        assert!(!p.to_string().contains("worktrees"));
     }
 
     #[test]

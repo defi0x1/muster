@@ -1,7 +1,9 @@
 //! Git on the worker: one clone per folder, one worktree per task, push through the proxy.
 //!
-//! The clone and push URL carries a per-task secret (ADR-019), so it is never stored: the clone
-//! has no remote, every fetch and push names the URL, and FETCH_HEAD is not written.
+//! The clone and push URL carries a per-task secret (ADR-019), so it is never stored or shown: the
+//! clone has no remote, fetch and push name `muster-origin`, which the environment rewrites to the
+//! URL (never in argv, `ps` or a reflog message), no reflog is written, and FETCH_HEAD is not
+//! written either.
 
 use std::path::Path;
 
@@ -11,10 +13,36 @@ use crate::error::{Error, Result};
 
 /// Run git in `dir`; returns stdout. The URL secret never goes in an error message.
 pub async fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    git_env(dir, args, &[]).await
+}
+
+/// The name fetch and push use for the secret URL.
+const ORIGIN: &str = "muster-origin";
+
+/// Run git with `muster-origin` rewritten to `url` through environment config
+/// (`url.<url>.insteadOf`), and with no reflog, so the URL is in neither argv nor `.git`.
+async fn git_url(dir: &Path, url: &str, args: &[&str]) -> Result<String> {
+    let mut all = vec!["-c", "core.logAllRefUpdates=false"];
+    all.extend_from_slice(args);
+    let key = format!("url.{url}.insteadOf");
+    git_env(
+        dir,
+        &all,
+        &[
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", &key),
+            ("GIT_CONFIG_VALUE_0", ORIGIN),
+        ],
+    )
+    .await
+}
+
+async fn git_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(args)
+        .envs(env.iter().copied())
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(std::process::Stdio::null())
         .output()
@@ -55,16 +83,17 @@ pub async fn ensure_repo(repo: &Path, url: &str) -> Result<()> {
     fetch_heads(repo, url).await
 }
 
-/// Fetch every branch from `url` into `refs/remotes/origin/*`. The URL is named on the command
-/// line only: never stored in the config, and FETCH_HEAD is not written.
+/// Fetch every branch from `url` into `refs/remotes/origin/*`. The URL is passed through the
+/// environment only: never in argv, the config, a reflog or FETCH_HEAD.
 pub async fn fetch_heads(repo: &Path, url: &str) -> Result<()> {
-    git(
+    git_url(
         repo,
+        url,
         &[
             "fetch",
             "--quiet",
             "--no-write-fetch-head",
-            url,
+            ORIGIN,
             "+refs/heads/*:refs/remotes/origin/*",
         ],
     )
@@ -72,10 +101,25 @@ pub async fn fetch_heads(repo: &Path, url: &str) -> Result<()> {
     Ok(())
 }
 
-/// `git worktree add <wt> -b <branch> origin/<base>`; reuses an existing worktree or branch.
+/// `git worktree add <wt> -b <branch> origin/<base>`; reuses an existing branch, or a worktree
+/// that `repo` itself registered. Anything else already at `wt` (a planted `.git` file, a symlink)
+/// is refused.
 pub async fn add_worktree(repo: &Path, wt: &Path, branch: &str, start: &str) -> Result<()> {
-    if wt.join(".git").exists() {
-        return Ok(());
+    if wt.symlink_metadata().is_ok() {
+        let listed = git(repo, &["worktree", "list", "--porcelain"]).await?;
+        let canon = wt.canonicalize()?;
+        let ours = !wt.symlink_metadata()?.file_type().is_symlink()
+            && listed
+                .lines()
+                .filter_map(|l| l.strip_prefix("worktree "))
+                .any(|p| Path::new(p).canonicalize().is_ok_and(|p| p == canon));
+        if ours {
+            return Ok(());
+        }
+        return Err(Error::Git {
+            args: "worktree add".into(),
+            stderr: format!("{} exists and is not a worktree of the clone", wt.display()),
+        });
     }
     let wt_s = wt.to_string_lossy();
     let exists = git(
@@ -189,7 +233,7 @@ pub async fn commit_and_push(
         });
     };
     let refspec = format!("HEAD:refs/heads/{branch}");
-    match git(wt, &["push", "--quiet", url, &refspec]).await {
+    match git_url(wt, url, &["push", "--quiet", ORIGIN, &refspec]).await {
         Ok(_) => Ok(Finish::Pushed { head }),
         Err(Error::Git { stderr, .. }) => Ok(Finish::Refused {
             reason: format!("Push refused: {stderr}"),

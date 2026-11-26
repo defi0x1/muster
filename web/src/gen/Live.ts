@@ -8,10 +8,11 @@ import type { Session } from "./Session";
 import type { SessionId } from "./SessionId";
 import type { Step } from "./Step";
 import type { Task } from "./Task";
+import type { VaultStatus } from "./VaultStatus";
 import type { Worker } from "./Worker";
 import type { WorkerId } from "./WorkerId";
 
 /**
  * One server-sent event. The UI applies it to its copy of [`Snapshot`].
  */
-export type Live = { "type": "worker" } & Worker | { "type": "worker_gone", id: WorkerId, } | { "type": "pairing" } & Pairing | { "type": "pairing_gone", id: string, } | { "type": "task" } & Task | { "type": "session" } & Session | { "type": "step", session: SessionId, step: Step, } | { "type": "approval" } & Approval | { "type": "plan" } & Plan | { "type": "message" } & Message | { "type": "audit" } & AuditEvent;
+export type Live = { "type": "worker" } & Worker | { "type": "worker_gone", id: WorkerId, } | { "type": "pairing" } & Pairing | { "type": "pairing_gone", id: string, } | { "type": "task" } & Task | { "type": "session" } & Session | { "type": "step", session: SessionId, step: Step, } | { "type": "approval" } & Approval | { "type": "plan" } & Plan | { "type": "message" } & Message | { "type": "audit" } & AuditEvent | { "type": "vault" } & VaultStatus;

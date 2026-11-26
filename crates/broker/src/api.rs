@@ -16,7 +16,7 @@ use futures_util::Stream;
 use muster_proto::api::{
     ApiError, Approval, ApprovalState, AuditEvent, Control, Decide, Live, Me, Message, Plan,
     PlanState, PlanTask, Say, Session, SessionState, Snapshot, Step, Task, TaskKind, TaskStatus,
-    Worker, WorkerSettings,
+    VaultPut, VaultStatus, Worker, WorkerSettings,
 };
 use muster_proto::worker::BrokerMsg;
 use muster_proto::{Agent, ApprovalId, MAX_SCREEN_CHUNK, PlanId, SessionId, TaskId, WorkerId};
@@ -51,6 +51,8 @@ pub fn router(b: Broker) -> Router {
         .route("/api/sessions/{id}/control", post(session_control))
         .route("/api/sessions/{id}/screen", get(screen_ws))
         .route("/api/audit", get(audit))
+        .route("/api/vault", get(vault_get))
+        .route("/api/vault/claude", put(vault_put))
         .route("/api/c/workers", get(c_workers))
         .route("/api/c/tasks", get(c_tasks))
         .route("/api/c/plans", post(c_plan))
@@ -72,6 +74,9 @@ pub fn router(b: Broker) -> Router {
         .merge(setup)
         .layer(middleware::from_fn(csrf))
         .route("/worker", get(registry::worker_ws))
+        // The credential proxy (ADR-026): its own bearer check, no cookie, no x-muster.
+        .route("/lease/anthropic", any(crate::lease::proxy))
+        .route("/lease/anthropic/{*rest}", any(crate::lease::proxy))
         .fallback(web::static_file)
         .with_state(b)
         .merge(git)
@@ -564,6 +569,8 @@ async fn task_stop(
     for (session, tx) in stops {
         let _ = tx.send(BrokerMsg::Stop { session }).await;
     }
+    b.revoke_leases(crate::lease::Which::Task(&tid), "task.stop")
+        .await;
     b.end_git(&tid).await;
     b.save(db::TASK, &id, &task).await;
     b.record(actor(caller), "task.stop", &id, "kept", None)
@@ -616,6 +623,8 @@ async fn task_merge(
         t.status = TaskStatus::Merged;
         t.clone()
     };
+    b.revoke_leases(crate::lease::Which::Task(&tid), "task.merge")
+        .await;
     b.end_git(&tid).await;
     b.save(db::TASK, &id, &task).await;
     b.record("You", "task.merge", &id, "kept", None).await;
@@ -646,6 +655,42 @@ async fn worker_settings(
     b.record("You", "worker.settings", &id, "kept", None).await;
     b.live(Live::Worker(rec.worker.clone()));
     Ok(Json(rec.worker))
+}
+
+async fn vault_get(
+    State(b): State<Broker>,
+    Extension(caller): Extension<Caller>,
+) -> Res<VaultStatus> {
+    b.allow(caller, Action::Vault, "vault").await?;
+    Ok(Json(b.0.vault.status(now_ms())))
+}
+
+/// Store the token from `claude setup-token`. The token is never logged, audited or returned.
+async fn vault_put(
+    State(b): State<Broker>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<VaultPut>,
+) -> Res<VaultStatus> {
+    b.allow(caller, Action::Vault, "vault").await?;
+    let status =
+        b.0.vault
+            .put(&body.token, body.expires_ms, now_ms())
+            .await
+            .map_err(|e| match e {
+                crate::vault::VaultError::BadToken(m) => fail(StatusCode::BAD_REQUEST, m),
+                e => {
+                    tracing::error!(error = %e, "storing the vault login");
+                    fail(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Could not store the login",
+                    )
+                }
+            })?;
+    let days = status.days_left.unwrap_or_default();
+    b.record_detail("You", "vault.store", "claude", format!("days_left={days}"))
+        .await;
+    b.live(Live::Vault(status.clone()));
+    Ok(Json(status))
 }
 
 async fn session_steps(State(b): State<Broker>, Path(id): Path<String>) -> Res<Vec<Step>> {

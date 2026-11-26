@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useSnapshot } from "../api";
+import { useSnapshot, useVault } from "../api";
 import type { Snapshot } from "../gen/Snapshot";
 import type { Task } from "../gen/Task";
 import { taskDetail, taskStatus } from "../status";
@@ -47,6 +47,7 @@ export function Home({ taskId }: { taskId?: string }) {
           <h2>Home</h2>
           <div className="sum" role="status" aria-atomic="true">{summary(s)}</div>
         </div>
+        <SignInAgain />
         <Pairings s={s} />
         <section className="tgroup">
           <div className="tgh">
@@ -109,6 +110,19 @@ function TaskRow({ s, t, sel }: { s: Snapshot; t: Task; sel: boolean }) {
         <span className="muted s ell">{t.id}{detail ? ` · ${detail}` : ""}</span>
       </Link>
       <div className="mono s ell">{w?.name ?? "no worker yet"}</div>
+    </div>
+  );
+}
+
+/** Needs you: the broker's Claude login ends within a week (ADR-026). */
+function SignInAgain() {
+  const v = useVault().data;
+  if (!v?.present || !v.sign_in_again) return null;
+  const d = v.days_left ?? 0;
+  return (
+    <div className="note" role="alert">
+      <b>Needs you: Sign in again.</b> The Claude login workers borrow {d > 0 ? `ends in ${d} ${d === 1 ? "day" : "days"}` : "has ended"}.
+      Run <span className="mono">claude setup-token</span> and paste the token in <Link to="/settings">Settings</Link>.
     </div>
   );
 }

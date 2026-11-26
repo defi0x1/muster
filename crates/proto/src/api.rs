@@ -260,16 +260,25 @@ pub struct Snapshot {
 #[ts(export)]
 pub enum Live {
     Worker(Worker),
-    WorkerGone { id: WorkerId },
+    WorkerGone {
+        id: WorkerId,
+    },
     Pairing(Pairing),
-    PairingGone { id: String },
+    PairingGone {
+        id: String,
+    },
     Task(Task),
     Session(Session),
-    Step { session: SessionId, step: Step },
+    Step {
+        session: SessionId,
+        step: Step,
+    },
     Approval(Approval),
     Plan(Plan),
     Message(Message),
     Audit(AuditEvent),
+    /// The vault's login changed, or it ends within a week (Needs you: Sign in again).
+    Vault(VaultStatus),
 }
 
 /// What the person sends in the chat box. `@name` at the start addresses a worker or a session.
@@ -324,4 +333,30 @@ pub struct Me {
 #[ts(export)]
 pub struct Control {
     pub take: bool,
+}
+
+/// GET `/api/vault`: the broker's lendable Claude login (ADR-026). Never the token itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct VaultStatus {
+    /// A token from `claude setup-token` is stored.
+    pub present: bool,
+    #[ts(type = "number | null")]
+    pub expires_ms: Option<u64>,
+    /// Whole days until it ends; 0 or less once it has ended.
+    #[ts(type = "number | null")]
+    pub days_left: Option<i64>,
+    /// Needs you: it ends within 7 days, or has ended. Run `claude setup-token` and paste again.
+    pub sign_in_again: bool,
+}
+
+/// PUT `/api/vault/claude`: store the token printed by `claude setup-token`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct VaultPut {
+    pub token: String,
+    /// When the token ends. Default: 365 days from now.
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub expires_ms: Option<u64>,
 }

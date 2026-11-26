@@ -1,8 +1,10 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { api, useMe, userName, useSnapshot } from "../api";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, useMe, userName, useSnapshot, useVault } from "../api";
+import type { VaultPut } from "../gen/VaultPut";
+import type { VaultStatus } from "../gen/VaultStatus";
 import type { AuditEvent } from "../gen/AuditEvent";
-import { LOGIN, workerStatus } from "../status";
+import { LOGIN, vaultLine, workerStatus } from "../status";
 import { clock, St } from "./common";
 
 type Tab = "connections" | "audit" | "account";
@@ -41,6 +43,7 @@ function Connections() {
           </span>
         </div>
       </div>
+      <ClaudeLogin />
       <div className="card">
         <h3>Workers</h3>
         {s.workers.length ? (
@@ -59,6 +62,67 @@ function Connections() {
         )}
       </div>
     </>
+  );
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The login the broker lends to workers (ADR-026). The token is sent once and never shown again. */
+function ClaudeLogin() {
+  const v = useVault();
+  const qc = useQueryClient();
+  const [token, setToken] = useState("");
+  const [days, setDays] = useState("");
+  const save = useMutation({
+    mutationFn: (body: VaultPut) => api.put<VaultStatus>("/api/vault/claude", body),
+    onSuccess: (st) => {
+      qc.setQueryData(["vault"], st);
+      setToken("");
+      setDays("");
+    },
+  });
+  const n = Number(days);
+  const badDays = days.trim() !== "" && !(Number.isInteger(n) && n > 0);
+  const submit = () =>
+    save.mutate({ token: token.trim(), expires_ms: days.trim() ? Date.now() + n * DAY_MS : null });
+  const status = v.data;
+  return (
+    <div className="card">
+      <h3>Claude login for workers</h3>
+      <div className="srow">
+        <span>
+          <b>Claude</b>{" "}
+          {status?.present ? (
+            <span className={`pill ${status.sign_in_again ? "warn" : "good"}`}>{status.sign_in_again ? "Needs you" : "Lent"}</span>
+          ) : (
+            <span className="pill">Own login</span>
+          )}
+          <br />
+          <span className="muted s">
+            {v.isPending ? "Loading…" : v.isError ? `Could not read: ${v.error.message}` : status ? vaultLine(status) : ""}
+          </span>
+        </span>
+      </div>
+      <p className="muted s">
+        Run <span className="mono">claude setup-token</span> in a terminal, approve in the browser, and paste the token here.
+        The broker keeps it encrypted and never shows it again; agents get only a per-session pass.
+      </p>
+      <label className="field">
+        <span className="s">Token</span>
+        <input type="password" autoComplete="off" spellCheck={false} value={token} onChange={(e) => setToken(e.target.value)} placeholder="sk-ant-oat01-…" />
+      </label>
+      <label className="field">
+        <span className="s">Days until it ends (leave empty for 365)</span>
+        <input type="text" inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} placeholder="365" />
+      </label>
+      {badDays ? <div className="note">Days must be a whole number above 0.</div> : null}
+      {save.isError ? <div className="note">Could not save: {save.error.message}</div> : null}
+      <div className="row">
+        <button className="btn primary" disabled={!token.trim() || badDays || save.isPending} onClick={submit}>
+          {status?.present ? "Replace token" : "Save token"}
+        </button>
+      </div>
+    </div>
   );
 }
 

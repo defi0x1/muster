@@ -9,6 +9,7 @@ mod events;
 mod git;
 mod hook;
 mod identity;
+mod lease;
 mod mcp;
 mod os;
 mod session;
@@ -197,8 +198,13 @@ fn init_logging(dir: &std::path::Path) -> anyhow::Result<()> {
         .create(true)
         .append(true)
         .open(dir.join("worker.log"))?;
-    let filter = tracing_subscriber::EnvFilter::try_from_env("MUSTER_LOG")
+    let mut filter = tracing_subscriber::EnvFilter::try_from_env("MUSTER_LOG")
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    for d in muster_proto::LOG_QUIET {
+        if let Ok(d) = d.parse() {
+            filter = filter.add_directive(d);
+        }
+    }
     // Never to the tab: raw mode would garble it.
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -280,6 +286,7 @@ fn on_broker(
                 });
                 return;
             }
+            let login = lease::Login::from_start(&s);
             spawn_session(
                 ctx,
                 sessions,
@@ -292,6 +299,7 @@ fn on_broker(
                     base: Some(s.base),
                     size: pty_size(),
                     owned_paths: s.owned_paths,
+                    login,
                 },
             );
         }
@@ -389,6 +397,7 @@ fn on_keys(
                                         base: None,
                                         size,
                                         owned_paths: Vec::new(),
+                                        login: Default::default(),
                                     },
                                 );
                                 ctx.tab.show(Some(&id));

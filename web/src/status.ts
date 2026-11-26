@@ -3,6 +3,7 @@ import type { Task } from "./gen/Task";
 import type { Worker } from "./gen/Worker";
 import type { AgentLogin } from "./gen/AgentLogin";
 import type { ForgeKind } from "./gen/ForgeKind";
+import type { VaultStatus } from "./gen/VaultStatus";
 
 /** The six status words (SPEC Vocabulary). Always shown with an icon. */
 export type StKind = "need" | "failed" | "working" | "ready" | "asleep" | "offline";
@@ -83,3 +84,12 @@ export const LOGIN: Record<AgentLogin, string> = {
 /** The pull request link's words: "Open on GitHub" only when the forge is GitHub. */
 export const openPullRequestLabel = (forge: ForgeKind | undefined): string =>
   forge === "github" ? "Open on GitHub" : "Open pull request";
+
+/** One line about the broker's lendable Claude login (Settings > Connections). */
+export function vaultLine(v: VaultStatus): string {
+  if (!v.present) return "Not set up. Workers use the login on their own computer.";
+  const d = v.days_left ?? 0;
+  if (d < 0) return "Ended. Workers use the login on their own computer until you sign in again.";
+  if (d === 0) return "Ends today. Sign in again.";
+  return `Ends in ${d} ${d === 1 ? "day" : "days"}.${v.sign_in_again ? " Sign in again." : ""}`;
+}

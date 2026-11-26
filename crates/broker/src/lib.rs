@@ -14,6 +14,7 @@ mod registry;
 mod relay;
 mod setup;
 mod state;
+pub mod vault;
 mod web;
 
 use std::path::PathBuf;
@@ -30,6 +31,8 @@ pub use communicator::{
     ClaudeCommunicator, Communicator, Settings as CommunicatorSettings, StubCommunicator,
 };
 pub use forge::{FakeForge, Forge, ForgeError, GitHubForge, GitHubSettings, GitHubUrls, StubForge};
+
+pub use vault::VaultKey;
 
 use audit::Audit;
 use db::Db;
@@ -57,6 +60,11 @@ pub struct Config {
     pub communicator: Arc<dyn Communicator>,
     /// Where `/setup/github` creates the GitHub App.
     pub github: GitHubUrls,
+    /// Where the vault key lives. `Config::new` uses the key file; `muster broker` on macOS
+    /// uses the Keychain.
+    pub vault_key: VaultKey,
+    /// Upstream of the lease proxy (ADR-026). Tests point it at a fake.
+    pub lease_upstream: String,
 }
 
 impl Config {
@@ -66,6 +74,8 @@ impl Config {
             forge: Arc::new(StubForge::default()),
             communicator: Arc::new(StubCommunicator),
             github: GitHubUrls::default(),
+            vault_key: VaultKey::File,
+            lease_upstream: lease::ANTHROPIC.into(),
         }
     }
 }
@@ -87,6 +97,8 @@ pub(crate) struct Shared {
     data_dir: PathBuf,
     github: GitHubUrls,
     git: OnceLock<muster_git_proxy::GitProxy>,
+    vault: vault::Vault,
+    leases: lease::Leases,
 }
 
 impl Broker {
@@ -100,6 +112,7 @@ impl Broker {
         let git_tmp = config.data_dir.join("git-tmp");
         let _ = tokio::fs::remove_dir_all(&git_tmp).await;
         tokio::fs::create_dir_all(&git_tmp).await?;
+        let vault = vault::Vault::open(&config.data_dir, config.vault_key).await;
         let broker = Self(Arc::new(Shared {
             db,
             audit,
@@ -112,6 +125,8 @@ impl Broker {
             data_dir: config.data_dir,
             github: config.github,
             git: OnceLock::new(),
+            vault,
+            leases: lease::Leases::new(config.lease_upstream),
         }));
         let proxy = git::proxy(Arc::downgrade(&broker.0), git_tmp)?;
         let _ = broker.0.git.set(proxy);
@@ -131,10 +146,12 @@ impl Broker {
             .serving(&format!("http://127.0.0.1:{}", addr.port()));
         tracing::info!("broker on http://{addr}");
         let refresh = tokio::spawn(self.clone().refresh_git());
+        let vault_watch = tokio::spawn(self.clone().watch_vault());
         let served = axum::serve(listener, self.router())
             .with_graceful_shutdown(shutdown)
             .await;
         refresh.abort();
+        vault_watch.abort();
         served?;
         self.0.audit.flush().await;
         Ok(())
@@ -172,6 +189,22 @@ impl Broker {
         self.save_message(&msg).await;
         self.live(Live::Message(msg.clone()));
         msg
+    }
+
+    /// Needs you: Sign in again. Checks the vault's end date every hour and tells the website
+    /// once per stored token when it ends within a week.
+    async fn watch_vault(self) {
+        let mut told: Option<u64> = None;
+        loop {
+            let status = self.0.vault.status(now_ms());
+            if status.sign_in_again && told != status.expires_ms {
+                told = status.expires_ms;
+                self.record("broker", "vault.sign_in_again", "claude", "kept", None)
+                    .await;
+                self.live(Live::Vault(status));
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
+        }
     }
 
     pub(crate) fn port(&self) -> u16 {

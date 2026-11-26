@@ -156,6 +156,35 @@ pub struct StartSession {
     pub base: String,
     /// Paths the task owns and may change.
     pub owned_paths: Vec<String>,
+    /// Broker proxy login (ADR-026): the agent talks to the broker's credential proxy with a
+    /// per-session bearer. None: the agent uses the worker's own login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease: Option<Lease>,
+    /// Broker env login (fallback, ADR-026): the token for `CLAUDE_CODE_OAUTH_TOKEN`. Never a
+    /// refresh token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_env: Option<Secret>,
+}
+
+/// Where a session's agent sends model requests, and the bearer it presents there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lease {
+    /// For `ANTHROPIC_BASE_URL`, for example `http://127.0.0.1:7777/lease/anthropic`.
+    pub base_url: String,
+    /// Random, bound to one session and task. Not a credential anywhere but the broker's proxy.
+    pub bearer: Secret,
+}
+
+/// A secret on the wire. Serialized as a plain string; `Debug` never prints it, so a logged
+/// frame cannot leak it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(<redacted>)")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -179,6 +208,32 @@ mod tests {
         let s = serde_json::to_string(&m).unwrap();
         assert_eq!(s, r#"{"type":"proof","signature":"c2ln"}"#);
         assert_eq!(serde_json::from_str::<WorkerMsg>(&s).unwrap(), m);
+    }
+
+    #[test]
+    fn lease_fields_are_optional_and_secrets_never_debug_print() {
+        let old = r#"{"type":"start_session","session":"s-1","task":"t-1","parent":null,"title":"x","prompt":"p","git_url":"u","base":"main","owned_paths":[]}"#;
+        let BrokerMsg::StartSession(s) = serde_json::from_str::<BrokerMsg>(old).unwrap() else {
+            panic!("not a start");
+        };
+        assert_eq!((s.lease, s.lease_env), (None, None));
+        let s = StartSession {
+            lease: Some(Lease {
+                base_url: "http://127.0.0.1:1/lease/anthropic".into(),
+                bearer: Secret("bearer-xyz".into()),
+            }),
+            lease_env: Some(Secret("tok-xyz".into())),
+            ..s
+        };
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(
+            json.contains(r#""bearer":"bearer-xyz""#) && json.contains(r#""lease_env":"tok-xyz""#)
+        );
+        let dbg = format!("{s:?}");
+        assert!(
+            !dbg.contains("bearer-xyz") && !dbg.contains("tok-xyz"),
+            "{dbg}"
+        );
     }
 
     #[test]

@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 muster-broker = { path = "../broker" }
+muster-proto = { path = "../proto" }
 muster-worker = { path = "../worker" }
 anyhow.workspace = true
 clap.workspace = true

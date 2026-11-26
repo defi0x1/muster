@@ -16,6 +16,18 @@ use ts_rs::TS;
 /// Largest WebSocket frame either side sends or accepts (spec, Performance: cap frames near 16 KB).
 pub const MAX_FRAME: usize = 16 * 1024;
 
+/// Log filter directives every Muster process adds last, so even `RUST_LOG=trace` never prints
+/// wire payloads: tungstenite logs whole frames at trace (StartSession carries lease bearers and
+/// Git proxy secrets), and the HTTP crates see the lease proxy's headers.
+pub const LOG_QUIET: &[&str] = &[
+    "tungstenite=debug",
+    "tokio_tungstenite=debug",
+    "hyper=debug",
+    "hyper_util=debug",
+    "h2=debug",
+    "reqwest=debug",
+];
+
 /// Largest pty chunk put in one [`worker::WorkerMsg::Screen`] frame, leaving room for base64 and JSON.
 pub const MAX_SCREEN_CHUNK: usize = 8 * 1024;
 

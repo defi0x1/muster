@@ -35,6 +35,9 @@ enum Command {
         /// Use the GitHub App in <data>/github-app.json (create it at /setup/github).
         #[arg(long)]
         github: bool,
+        /// Keep the vault key in <data>/vault.key (mode 0600) instead of the macOS Keychain.
+        #[arg(long)]
+        vault_key_file: bool,
     },
     /// MCP server on stdio, started by an agent. Never started by hand.
     Mcp {
@@ -59,17 +62,23 @@ enum Command {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let filter =
+    let mut filter =
         tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    for d in muster_proto::LOG_QUIET {
+        if let Ok(d) = d.parse() {
+            filter = filter.add_directive(d);
+        }
+    }
     match cli.command {
         Command::Broker {
             port,
             data,
             fake_forge,
             github,
+            vault_key_file,
         } => {
             tracing_subscriber::fmt().with_env_filter(filter).init();
-            broker(port, data, fake_forge, github).await
+            broker(port, data, fake_forge, github, vault_key_file).await
         }
         Command::Mcp {
             communicator,
@@ -111,6 +120,7 @@ async fn broker(
     data: Option<PathBuf>,
     fake_forge: Option<PathBuf>,
     github: bool,
+    vault_key_file: bool,
 ) -> anyhow::Result<()> {
     let data = match data {
         Some(d) => d,
@@ -122,6 +132,11 @@ async fn broker(
         .await
         .with_context(|| format!("creating {}", data.display()))?;
     let mut config = muster_broker::Config::new(data.clone());
+    config.vault_key = if cfg!(target_os = "macos") && !vault_key_file {
+        muster_broker::VaultKey::Keychain
+    } else {
+        muster_broker::VaultKey::File
+    };
     config.forge = if github {
         let file = data.join("github-app.json");
         let settings = muster_broker::GitHubSettings::load(&file).await.with_context(|| {

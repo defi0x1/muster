@@ -160,7 +160,8 @@ async fn connect_once(
         name: cfg.name.clone(),
         folder: cfg.folder.clone(),
         scope: muster_proto::WorkerScope::Folder,
-        agent_login: muster_proto::AgentLogin::Own,
+        // Broker proxy (ADR-026); the broker lends only once its vault has a token.
+        agent_login: muster_proto::AgentLogin::default(),
         version: env!("CARGO_PKG_VERSION").into(),
     };
     if let Err(e) = send(&mut ws, &hello).await {

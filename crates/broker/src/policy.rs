@@ -21,6 +21,8 @@ pub enum Action {
     MergeTask,
     WorkerSettings,
     Control,
+    /// Read or store the vault's login (`/api/vault`). The person only (T-04).
+    Vault,
     /// The communicator's own tools under `/api/c/...` (list, propose a plan, send).
     CommunicatorTool,
 }
@@ -80,6 +82,7 @@ mod tests {
             Action::MergeTask,
             Action::WorkerSettings,
             Action::Control,
+            Action::Vault,
         ] {
             assert!(!api(Caller::Communicator, a).allow, "{a:?}");
             assert!(api(Caller::Person, a).allow, "{a:?}");

@@ -2,7 +2,8 @@
 //! server on stdio (JSON-RPC 2.0, one message per line) with two tools, `send` and `whoami`.
 //!
 //! Each tool call is one request on the session's worker socket (the same socket the hooks use).
-//! The worker knows which session owns that socket, so the sender is never taken from the model:
+//! Each request carries the session's token from `$MUSTER_HOOK_TOKEN`; the worker refuses any
+//! other. The worker knows which session owns that socket, so the sender is never taken from the model:
 //! only `to` and `text` are forwarded. stdout carries JSON-RPC only; nothing is logged here.
 
 use std::path::PathBuf;
@@ -161,8 +162,12 @@ async fn call_tool(sock: &std::path::Path, name: &str, args: &Value) -> Result<S
 
 /// One JSON line out, one JSON reply back.
 async fn ask(sock: &std::path::Path, req: &Value) -> Result<Value, McpError> {
+    let mut req = req.clone();
+    req[crate::hook::TOKEN_KEY] = std::env::var(crate::hook::TOKEN_ENV)
+        .unwrap_or_default()
+        .into();
     let mut s = UnixStream::connect(sock).await?;
-    let mut line = serde_json::to_vec(req)?;
+    let mut line = serde_json::to_vec(&req)?;
     line.push(b'\n');
     s.write_all(&line).await?;
     s.shutdown().await?;

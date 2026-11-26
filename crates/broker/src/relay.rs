@@ -440,6 +440,8 @@ impl Broker {
                     .await
             }
         }
+        self.revoke_leases(crate::lease::Which::Session(session), "session.end")
+            .await;
         if let Some(tid) = &tid {
             self.end_git(tid).await;
         }
@@ -540,6 +542,17 @@ impl Broker {
                     Some(c) if !c.is_empty() => format!("{c}\n\n{}", task.goal),
                     _ => task.goal.clone(),
                 };
+                let login = st
+                    .workers
+                    .get(&worker)
+                    .map(|w| w.worker.agent_login)
+                    .unwrap_or_default();
+                let (lease, lease_env) = self.lease_for(login, &sid, &tid, &worker);
+                let lent = match (&lease, &lease_env) {
+                    (Some(_), _) => Some("proxy"),
+                    (None, Some(_)) => Some("env"),
+                    _ => None,
+                };
                 let start = BrokerMsg::StartSession(StartSession {
                     session: sid,
                     task: tid.clone(),
@@ -549,15 +562,26 @@ impl Broker {
                     git_url: self.git_url(&secret),
                     base: "main".into(),
                     owned_paths: task.owned_paths.clone(),
+                    lease,
+                    lease_env,
                 });
-                starts.push((worker, info, t, conn.1, start, tid));
+                starts.push((worker, info, t, conn.1, start, tid, lent));
             }
             starts
         };
-        for (worker, info, t, tx, start, tid) in starts {
+        for (worker, info, t, tx, start, tid, lent) in starts {
             self.prepare_git(&tid).await;
             self.record("broker", "session.start", &info.id.0, "kept", None)
                 .await;
+            if let Some(mode) = lent {
+                self.record_detail(
+                    "broker",
+                    "lease.issue",
+                    &info.id.0,
+                    format!("task={tid} worker={worker} mode={mode}"),
+                )
+                .await;
+            }
             self.publish(Some(info), t).await;
             self.publish_worker(&worker).await;
             send(Some(tx), start).await;

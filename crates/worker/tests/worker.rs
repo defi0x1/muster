@@ -228,6 +228,8 @@ async fn env_allowlist_and_agent_flags() {
         "TMPDIR",
         "TERM",
         "GH_CONFIG_DIR",
+        "MUSTER_HOOK_TOKEN",
+        "MUSTER_SESSION",
     ];
     for k in env.keys() {
         // sh itself adds PWD, SHLVL and `_`; macOS may add __CF_USER_TEXT_ENCODING.
@@ -654,6 +656,25 @@ async fn clone_keeps_no_secret_url() {
     let config = std::fs::read_to_string(repo.join("config")).unwrap();
     assert!(!config.contains("bare.git"), "{config}");
     assert!(!repo.join("FETCH_HEAD").exists());
+    // No reflog (the clone's or a worktree's), packed-refs or other ref file holds the URL.
+    fn files(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                files(&p, out);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    let mut all = vec![repo.join("packed-refs")];
+    for d in ["logs", "worktrees", "refs"] {
+        files(&repo.join(d), &mut all);
+    }
+    for f in all {
+        let text = String::from_utf8_lossy(&std::fs::read(&f).unwrap_or_default()).into_owned();
+        assert!(!text.contains("bare.git"), "{}: {text}", f.display());
+    }
     let wt_config = git(
         &fx.folder.join(".muster/worktrees/t-u"),
         &["config", "--list"],

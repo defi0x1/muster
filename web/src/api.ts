@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ApiError } from "./gen/ApiError";
 import type { Me } from "./gen/Me";
 import type { Snapshot } from "./gen/Snapshot";
+import type { VaultStatus } from "./gen/VaultStatus";
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {};
@@ -38,3 +39,6 @@ export const useMe = () => useQuery({ queryKey: ["me"], queryFn: () => api.get<M
 
 export const useSnapshot = () =>
   useQuery({ queryKey: ["snapshot"], queryFn: () => api.get<Snapshot>("/api/snapshot") });
+
+/** The broker's lendable Claude login: status only, never the token. */
+export const useVault = () => useQuery({ queryKey: ["vault"], queryFn: () => api.get<VaultStatus>("/api/vault") });

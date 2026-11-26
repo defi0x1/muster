@@ -316,6 +316,8 @@ impl Fixture {
             git_url: self.git_url(),
             base: "main".into(),
             owned_paths: vec![],
+            lease: None,
+            lease_env: None,
         })
     }
 }

@@ -95,6 +95,50 @@ pub async fn kill_tree(root: i32, grace: Duration) {
     }
 }
 
+/// The pids of this user's processes whose environment holds `var=value` exactly. Uses
+/// `ps -E` (macOS: environment after the command, for processes of the same user).
+pub async fn tagged(var: &str, value: &str) -> Vec<i32> {
+    let uid = rustix::process::getuid().as_raw().to_string();
+    let out = tokio::process::Command::new("ps")
+        .args(["-E", "-ww", "-o", "pid=,command=", "-u", &uid])
+        .output()
+        .await;
+    let Ok(out) = out else {
+        return vec![];
+    };
+    let me = std::process::id() as i32;
+    let tag = format!("{var}={value}");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim_start();
+            let (pid, rest) = l.split_once(' ')?;
+            let pid: i32 = pid.parse().ok()?;
+            rest.split(' ').any(|w| w == tag).then_some(pid)
+        })
+        .filter(|p| *p > 1 && *p != me)
+        .collect()
+}
+
+/// SIGKILL every process tagged `var=value` (see [`tagged`]) until none is left, a few rounds at
+/// most. Catches what [`kill_tree`] cannot: children that double-forked away from the tree.
+/// Returns the pids still alive.
+pub async fn kill_tagged(var: &str, value: &str) -> Vec<i32> {
+    for _ in 0..5 {
+        let pids = tagged(var, value).await;
+        if pids.is_empty() {
+            return pids;
+        }
+        for p in pids {
+            if let Some(pid) = Pid::from_raw(p) {
+                let _ = rustix::process::kill_process(pid, Signal::KILL);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tagged(var, value).await
+}
+
 /// A unix socket path for one session's hooks. macOS limits these to 104 bytes, so it lives in
 /// `$TMPDIR` (or `/tmp` when that is too long), never inside a deep worktree path.
 pub fn hook_socket_path(short: &str) -> PathBuf {

@@ -4,6 +4,7 @@ import type { AuditEvent } from "./gen/AuditEvent";
 import type { Live } from "./gen/Live";
 import type { Snapshot } from "./gen/Snapshot";
 import type { Step } from "./gen/Step";
+import type { VaultStatus } from "./gen/VaultStatus";
 
 function upsert<T extends { id: string }>(list: T[], item: T): T[] {
   const i = list.findIndex((x) => x.id === item.id);
@@ -41,6 +42,7 @@ export function applyLive(s: Snapshot, ev: Live): Snapshot {
       return { ...s, messages: upsert(s.messages, strip(ev)) };
     case "step":
     case "audit":
+    case "vault":
       return s;
   }
 }
@@ -78,6 +80,8 @@ export function useLive(enabled: boolean): LiveState {
       }
       if (ev.type === "step") {
         qc.setQueryData<Step[]>(["steps", ev.session], (old) => (old ? appendStep(old, ev.step) : old));
+      } else if (ev.type === "vault") {
+        qc.setQueryData<VaultStatus>(["vault"], strip(ev));
       } else if (ev.type === "audit") {
         const a = strip(ev);
         qc.setQueryData<AuditEvent[]>(["audit"], (old) => (old ? appendAudit(old, a) : old));
