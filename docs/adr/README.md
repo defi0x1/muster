@@ -31,3 +31,4 @@ ADRs are immutable. To change a decision, change the spec in a PR and add a new 
 | [ADR-023](023-worker-context.md) | A worker can own an optional context | Accepted |
 | [ADR-024](024-broker-cloud-or-local.md) | The broker runs in the cloud or on the person's computer; local workers are split by folder | Accepted |
 | [ADR-025](025-first-build-simple.md) | The first build keeps it simple | Accepted |
+| [ADR-026](026-lease-through-broker-proxy.md) | A lease is a per-session bearer for a credential proxy on the broker | Accepted |
