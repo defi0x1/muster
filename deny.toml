@@ -19,6 +19,8 @@ allow = [
     "ISC",
     "Unicode-3.0",
     "Zlib",
+    # Mozilla root certificate data in webpki-roots (via reqwest with rustls).
+    "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.9
 # Our own crates are not published and carry no license yet.
