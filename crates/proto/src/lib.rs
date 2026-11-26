@@ -77,15 +77,17 @@ pub enum WorkerScope {
     Computer,
 }
 
-/// Where a worker's agents get their login (ADR-015).
+/// Where a worker's agents get their login (ADR-015, ADR-026).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum AgentLogin {
-    /// Lent by the broker.
+    /// Lent by the broker through its credential proxy: the agent holds only a per-session bearer.
     #[default]
-    Broker,
-    /// The agent login already on the worker.
+    BrokerProxy,
+    /// Lent by the broker as an access token in the agent's environment (fallback).
+    BrokerEnv,
+    /// The agent login already on the worker. No lease.
     Own,
 }
 

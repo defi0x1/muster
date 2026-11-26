@@ -20,6 +20,20 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 ts-rs = { version = "12", features = ["serde-compat"] }
+anyhow = "1"
+axum = { version = "0.8.9", features = ["ws"] }
+base64 = "0.22"
+blake3 = "1.8"
+clap = { version = "4.6", features = ["derive"] }
+ed25519-dalek = "3.0.0"
+futures-util = { version = "0.3.31", default-features = false, features = ["std", "sink"] }
+rand = "0.9"
+rust-embed = "8.14"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
+tokio = { version = "1.45", features = ["rt-multi-thread", "macros", "net", "sync", "time", "fs", "signal"] }
+tokio-tungstenite = "0.29"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

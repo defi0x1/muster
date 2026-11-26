@@ -6,7 +6,7 @@
 Git and storage apart; Security review change 3; Tests: Git proxy ref-policy test; Technical spikes:
 SP-6), `docs/adr/008-git-branch-and-pr-per-task.md`
 
-The folder `sp-7-cross-site-performance/` is a different, older spike that also carries the SP-6 label.
+The cross-site performance spike that used this number before is now SP-7 (`sp-7-cross-site-performance/`).
 This folder covers the SP-6 row of the spec's Technical spikes table.
 
 ## Question
