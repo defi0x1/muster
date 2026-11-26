@@ -368,3 +368,43 @@ async fn real_claude_turn() {
         println!("AUDIT {} {} {:?}", e.action, e.target, e.rule);
     }
 }
+
+/// Two tasks fail within the note window: one communicator turn hears about both, as
+/// worker output, and answers the person. A third failure later gets its own turn.
+#[tokio::test]
+async fn task_changes_are_coalesced_into_one_note_turn() {
+    use muster_proto::worker::{Outcome, WorkerMsg};
+    let tb = start(Duration::from_secs(30)).await;
+    let mut a = tb.pair("alpha").await;
+    let mut ended = Vec::new();
+    for path in ["a", "b", "c"] {
+        let s = tb.start_session(&mut a, path).await;
+        ended.push(s);
+    }
+    for s in &ended[..2] {
+        a.send(&WorkerMsg::SessionEnded {
+            session: s.clone(),
+            outcome: Outcome::Failed,
+        })
+        .await;
+    }
+    let r = replies(&tb, 1).await;
+    assert!(
+        r[0].text
+            .starts_with("echo: <worker-output from=\"Muster\">"),
+        "{}",
+        r[0].text
+    );
+    assert_eq!(r[0].text.matches(": failed").count(), 2, "{}", r[0].text);
+    assert!(r[0].text.contains("on worker alpha"), "{}", r[0].text);
+
+    a.send(&WorkerMsg::SessionEnded {
+        session: ended[2].clone(),
+        outcome: Outcome::Failed,
+    })
+    .await;
+    let r = replies(&tb, 2).await;
+    assert_eq!(r[1].text.matches(": failed").count(), 1, "{}", r[1].text);
+    let starts = log(&tb).iter().filter(|e| e["event"] == "start").count();
+    assert_eq!(starts, 2);
+}

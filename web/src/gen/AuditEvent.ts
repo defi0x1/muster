@@ -8,4 +8,8 @@ route: string,
 /**
  * The rule that decided, for policy checks.
  */
-rule: string | null, };
+rule: string | null, 
+/**
+ * A short fact such as `approvals=3`. Left out when empty, so older lines hash the same.
+ */
+detail?: string, };

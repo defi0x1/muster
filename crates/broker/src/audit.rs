@@ -56,6 +56,7 @@ struct Entry {
     target: String,
     route: String,
     rule: Option<String>,
+    detail: Option<String>,
     at_ms: u64,
 }
 
@@ -121,7 +122,24 @@ impl Audit {
             target: target.into(),
             route: route.into(),
             rule: rule.map(Into::into),
+            detail: None,
             at_ms,
+        };
+        if self.tx.send(Cmd::Record(entry)).await.is_err() {
+            tracing::error!("audit writer is gone; record lost: {action} {target}");
+        }
+    }
+
+    /// [`Audit::record`] with a short detail such as `approvals=3`.
+    pub async fn record_detail(&self, actor: &str, action: &str, target: &str, detail: String) {
+        let entry = Entry {
+            actor: actor.into(),
+            action: action.into(),
+            target: target.into(),
+            route: "kept".into(),
+            rule: None,
+            detail: Some(detail),
+            at_ms: crate::now_ms(),
         };
         if self.tx.send(Cmd::Record(entry)).await.is_err() {
             tracing::error!("audit writer is gone; record lost: {action} {target}");
@@ -145,6 +163,7 @@ impl Audit {
             target: target.into(),
             route: route.into(),
             rule: rule.map(Into::into),
+            detail: None,
             at_ms,
         };
         if self.tx.try_send(Cmd::Record(entry)).is_err() {
@@ -269,6 +288,7 @@ async fn writer(
                 target: e.target,
                 route: e.route,
                 rule: e.rule,
+                detail: e.detail,
             };
             let line = Line {
                 hash: chain_hash(&hash, &event),

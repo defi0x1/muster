@@ -119,3 +119,49 @@ async fn rejected_pairing_trusts_nothing() {
     let snap = tb.snapshot().await;
     assert!(snap.workers.is_empty() && snap.pairings.is_empty());
 }
+
+#[tokio::test]
+async fn a_pairing_is_removed_when_its_worker_disconnects() {
+    let tb = common::start().await;
+    let mut w =
+        common::FakeWorker::connect(tb.port, SigningKey::from_bytes(&rand::random()), "alpha")
+            .await;
+    assert!(matches!(w.handshake().await, BrokerMsg::PairPending { .. }));
+    assert_eq!(tb.snapshot().await.pairings.len(), 1);
+    drop(w);
+    let deadline = tokio::time::Instant::now() + common::WAIT;
+    while !tb.snapshot().await.pairings.is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "pairing still listed"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_ping_while_pairing_keeps_the_pairing() {
+    use futures_util::SinkExt;
+    let tb = common::start().await;
+    let mut w =
+        common::FakeWorker::connect(tb.port, SigningKey::from_bytes(&rand::random()), "alpha")
+            .await;
+    assert!(matches!(w.handshake().await, BrokerMsg::PairPending { .. }));
+    w.ws.send(tokio_tungstenite::tungstenite::Message::Ping(
+        Vec::new().into(),
+    ))
+    .await
+    .unwrap();
+    assert!(w.try_next(Duration::from_millis(200)).await.is_none());
+    let snap = tb.snapshot().await;
+    assert_eq!(snap.pairings.len(), 1);
+    let (s, _) = tb
+        .person(
+            "POST",
+            &format!("/api/pairings/{}/confirm", snap.pairings[0].id),
+            "",
+        )
+        .await;
+    assert_eq!(s, 200);
+    assert!(matches!(w.next().await, BrokerMsg::Welcome { .. }));
+}

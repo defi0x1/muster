@@ -23,6 +23,9 @@ use crate::state::{Conn, Pending, WorkerRec};
 use crate::{Broker, db, new_id, now_ms};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+/// While a pairing waits: ping this often, and give up after this long without a frame.
+const PAIRING_PING: Duration = Duration::from_secs(10);
+const PAIRING_SILENCE: Duration = Duration::from_secs(30);
 /// Frames waiting to go to one worker.
 const WORKER_QUEUE: usize = 256;
 
@@ -201,23 +204,42 @@ impl Broker {
                 reply: reply_tx,
             },
         );
+        // However this wait ends (closed socket, silence, a dropped task), the pairing goes.
+        let _guard = PairingGuard {
+            broker: self.clone(),
+            id: id.clone(),
+        };
         self.live(Live::Pairing(pairing));
         self.record("unknown", "pair.pending", &fp, "kept", None)
             .await;
         if !send_frame(ws, &BrokerMsg::PairPending { code }).await {
-            self.drop_pairing(&id).await;
             return None;
         }
 
-        // Anything the worker sends before Welcome ends the connection.
-        let answer = tokio::select! {
-            r = reply_rx => r.ok().flatten(),
-            _ = ws.recv() => None,
+        // Anything but a ping or pong before Welcome ends the connection. Pings find a worker
+        // that went away without closing its socket.
+        let mut reply_rx = reply_rx;
+        let mut ping = tokio::time::interval(PAIRING_PING);
+        let mut last_rx = tokio::time::Instant::now();
+        let answer = loop {
+            tokio::select! {
+                r = &mut reply_rx => break r.ok().flatten(),
+                m = ws.recv() => match m {
+                    Some(Ok(WsMsg::Ping(_) | WsMsg::Pong(_))) => last_rx = tokio::time::Instant::now(),
+                    _ => break None,
+                },
+                _ = ping.tick() => {
+                    if last_rx.elapsed() > PAIRING_SILENCE
+                        || ws.send(WsMsg::Ping(Vec::new().into())).await.is_err()
+                    {
+                        break None;
+                    }
+                }
+            }
         };
         match answer {
             Some(worker) => Some(worker),
             None => {
-                self.drop_pairing(&id).await;
                 send_frame(
                     ws,
                     &BrokerMsg::Rejected {
@@ -227,12 +249,6 @@ impl Broker {
                 .await;
                 None
             }
-        }
-    }
-
-    async fn drop_pairing(&self, id: &str) {
-        if self.state().pairings.remove(id).is_some() {
-            self.live(Live::PairingGone { id: id.into() });
         }
     }
 
@@ -353,6 +369,23 @@ impl Broker {
         }
         self.record(&worker.0, "worker.disconnect", &worker.0, "kept", None)
             .await;
+    }
+}
+
+/// Removes a pending pairing (and tells the website) when its connection's handshake ends.
+/// Confirm and reject remove it first, so then this does nothing.
+struct PairingGuard {
+    broker: Broker,
+    id: String,
+}
+
+impl Drop for PairingGuard {
+    fn drop(&mut self) {
+        if self.broker.state().pairings.remove(&self.id).is_some() {
+            self.broker.live(Live::PairingGone {
+                id: self.id.clone(),
+            });
+        }
     }
 }
 

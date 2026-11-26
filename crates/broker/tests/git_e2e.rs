@@ -261,3 +261,115 @@ async fn a_secret_works_only_while_its_worker_is_connected() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!git(&dir, &["ls-remote", &git_url]).await.status.success());
 }
+
+/// A task whose pull request is open or merged keeps that status when its session ends later
+/// (the person closed the worker's tab) or its worker disconnects.
+#[tokio::test]
+async fn ready_and_merged_survive_a_later_session_end() {
+    let (tb, _repo) = fake_broker().await;
+    let mut w = tb.pair("alpha").await;
+    let plan = tb
+        .broker
+        .propose_plan(
+            "say hello",
+            vec![PlanTask {
+                title: "Add hello".into(),
+                goal: "add hello.txt".into(),
+                worker: w.id.clone(),
+                reason: "it is free".into(),
+                owned_paths: vec!["hello.txt".into()],
+            }],
+        )
+        .await
+        .unwrap();
+    let (code, _) = tb
+        .person("POST", &format!("/api/plans/{}/approve", plan.id), "")
+        .await;
+    assert_eq!(code, 200);
+    let start = match w.next().await {
+        BrokerMsg::StartSession(s) => s,
+        other => panic!("expected StartSession, got {other:?}"),
+    };
+    let session = start.session.clone();
+    w.send(&WorkerMsg::SessionStarted {
+        session: session.clone(),
+    })
+    .await;
+    let task = task_until(&tb, |t| t.status == TaskStatus::Working).await;
+    let (_, head) = clone_and_commit(
+        &tb.dir.join("worker"),
+        &start.git_url,
+        &task.branch,
+        "hello.txt",
+    )
+    .await;
+    let wt = tb.dir.join("worker").join("w");
+    ok(
+        &wt,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("HEAD:refs/heads/{}", task.branch),
+        ],
+    )
+    .await;
+    w.send(&WorkerMsg::Pushed {
+        session: session.clone(),
+        head,
+        summary: "Adds hello.txt".into(),
+    })
+    .await;
+    task_until(&tb, |t| t.id == task.id && t.status == TaskStatus::Ready).await;
+
+    // The tab closes: the session ends as stopped. The task stays ready.
+    w.send(&WorkerMsg::SessionEnded {
+        session: session.clone(),
+        outcome: muster_proto::worker::Outcome::Stopped,
+    })
+    .await;
+    for _ in 0..50 {
+        if tb.audited("session.end", &session.0).await == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let end = tb
+        .audit()
+        .await
+        .into_iter()
+        .find(|e| e.action == "session.end")
+        .unwrap();
+    assert_eq!(
+        end.detail.as_deref(),
+        Some(format!("task={} approvals=0", task.id).as_str())
+    );
+    let t = tb
+        .snapshot()
+        .await
+        .tasks
+        .into_iter()
+        .find(|t| t.id == task.id)
+        .unwrap();
+    assert_eq!(t.status, TaskStatus::Ready);
+
+    let (code, _) = tb
+        .person("POST", &format!("/api/tasks/{}/merge", task.id), "")
+        .await;
+    assert_eq!(code, 200);
+    // A rebind and a disconnect after the merge leave it merged.
+    w.send(&WorkerMsg::SessionStarted {
+        session: session.clone(),
+    })
+    .await;
+    drop(w);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let t = tb
+        .snapshot()
+        .await
+        .tasks
+        .into_iter()
+        .find(|t| t.id == task.id)
+        .unwrap();
+    assert_eq!(t.status, TaskStatus::Merged);
+}

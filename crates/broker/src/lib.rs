@@ -202,6 +202,20 @@ impl Broker {
             .await;
     }
 
+    /// An audit line with a short detail such as `approvals=3`.
+    pub(crate) async fn record_detail(
+        &self,
+        actor: &str,
+        action: &str,
+        target: &str,
+        detail: String,
+    ) {
+        self.0
+            .audit
+            .record_detail(actor, action, target, detail)
+            .await;
+    }
+
     pub(crate) async fn save<T: serde::Serialize>(&self, kind: &str, id: &str, value: &T) {
         if let Err(e) = self.0.db.put(kind, id, value).await {
             tracing::error!("saving {kind} {id}: {e}");

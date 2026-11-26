@@ -12,7 +12,7 @@ use std::sync::Mutex;
 
 use muster_git_proxy::Credential;
 use muster_proto::TaskId;
-use muster_proto::api::{PullRequest, Task};
+use muster_proto::api::{ForgeKind, PullRequest, Task};
 
 pub use fake::FakeForge;
 pub use github::{GitHubForge, GitHubSettings, GitHubUrls};
@@ -56,6 +56,10 @@ pub enum Merged {
 pub trait Forge: Send + Sync + 'static {
     /// The repository chosen at sign-in, `owner/name`.
     fn repository(&self) -> Option<String>;
+    /// GitHub or a local forge; the website words its links by it.
+    fn kind(&self) -> ForgeKind {
+        ForgeKind::Fake
+    }
     /// The broker's own base URL, `http://127.0.0.1:<port>`, once it listens.
     fn serving(&self, _base: &str) {}
     /// Extra routes the broker serves (the fake forge's repository). Merged at the root.

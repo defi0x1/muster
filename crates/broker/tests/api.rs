@@ -99,6 +99,8 @@ async fn non_get_needs_the_x_muster_header_and_api_needs_sign_in() {
     let (code, _, body) = tb.http("GET", "/api/me", &[("cookie", &cookie)], "").await;
     assert_eq!(code, 200);
     assert!(body.contains(r#""signed_in":true"#));
+    // The stub forge is not GitHub: the website says "Open pull request".
+    assert!(body.contains(r#""forge":"fake""#), "{body}");
 }
 
 #[tokio::test]
@@ -343,4 +345,45 @@ async fn spa_fallback_git_proxy_and_unknown_api() {
         .http("GET", "/api/nope", &[("cookie", &cookie)], "")
         .await;
     assert_eq!(code, 404);
+}
+
+#[tokio::test]
+async fn approvals_asked_are_counted_per_task_in_the_audit() {
+    let tb = common::start().await;
+    let mut a = tb.pair("alpha").await;
+    let s = tb.start_session(&mut a, "a").await;
+    for n in 1..=2 {
+        a.send(&WorkerMsg::PermissionAsk {
+            session: s.clone(),
+            approval: ApprovalId(format!("ap-{n}")),
+            tool: "Bash".into(),
+            summary: "npm install".into(),
+        })
+        .await;
+    }
+    a.send(&WorkerMsg::SessionEnded {
+        session: s.clone(),
+        outcome: muster_proto::worker::Outcome::Failed,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let task = tb.snapshot().await.tasks[0].id.clone();
+    let audit = tb.audit().await;
+    let asks: Vec<_> = audit
+        .iter()
+        .filter(|e| e.action == "approval.ask")
+        .map(|e| e.detail.clone().unwrap())
+        .collect();
+    assert_eq!(
+        asks,
+        [
+            format!("task={task} approvals=1"),
+            format!("task={task} approvals=2")
+        ]
+    );
+    let end = audit.iter().find(|e| e.action == "session.end").unwrap();
+    assert_eq!(
+        end.detail.as_deref(),
+        Some(format!("task={task} approvals=2").as_str())
+    );
 }

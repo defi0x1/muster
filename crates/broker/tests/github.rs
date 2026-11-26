@@ -106,7 +106,8 @@ struct Env {
     fake: Arc<Fake>,
     urls: GitHubUrls,
     dir: PathBuf,
-    public_pem: String,
+    /// The App's public key, PKCS#1 DER, for checking JWTs.
+    public_der: Vec<u8>,
     settings: GitHubSettings,
 }
 
@@ -127,11 +128,20 @@ async fn env() -> Env {
     run(&dir, &["genrsa", "-traditional", "-out", "app.pem", "2048"]).await;
     run(
         &dir,
-        &["rsa", "-in", "app.pem", "-pubout", "-out", "pub.pem"],
+        &[
+            "rsa",
+            "-in",
+            "app.pem",
+            "-RSAPublicKey_out",
+            "-outform",
+            "DER",
+            "-out",
+            "pub.der",
+        ],
     )
     .await;
     let pem = std::fs::read_to_string(dir.join("app.pem")).unwrap();
-    let public_pem = std::fs::read_to_string(dir.join("pub.pem")).unwrap();
+    let public_der = std::fs::read(dir.join("pub.der")).unwrap();
     let fake = Arc::new(Fake {
         log: Mutex::new(Vec::new()),
         expires_at: Mutex::new("2999-01-01T00:00:00Z".into()),
@@ -158,7 +168,7 @@ async fn env() -> Env {
             web: base,
         },
         dir,
-        public_pem,
+        public_der,
         settings,
     }
 }
@@ -175,6 +185,63 @@ impl Env {
             .await
             .unwrap()
     }
+}
+
+/// RS256 over `header.claims`, signed by the App key; header and claims as GitHub wants them.
+fn check_jwt(jwt: &str, public_der: &[u8]) {
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let parts: Vec<&str> = jwt.split('.').collect();
+    assert_eq!(parts.len(), 3);
+    let header: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0]).unwrap()).unwrap();
+    assert_eq!(header, json!({"alg": "RS256", "typ": "JWT"}));
+    let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
+    assert_eq!(claims["iss"], "99");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let (iat, exp) = (
+        claims["iat"].as_u64().unwrap(),
+        claims["exp"].as_u64().unwrap(),
+    );
+    assert!(iat <= now - 59 && iat >= now - 61, "{claims}");
+    assert!(exp >= now + 539 && exp <= now + 541, "{claims}");
+    let sig = URL_SAFE_NO_PAD.decode(parts[2]).unwrap();
+    ring::signature::UnparsedPublicKey::new(
+        &ring::signature::RSA_PKCS1_2048_8192_SHA256,
+        public_der,
+    )
+    .verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &sig)
+    .unwrap();
+}
+
+/// A PKCS#8 key (`BEGIN PRIVATE KEY`) works as well as GitHub's PKCS#1.
+#[tokio::test]
+async fn a_pkcs8_app_key_signs_the_same_jwt() {
+    let mut e = env().await;
+    run(
+        &e.dir,
+        &[
+            "pkcs8", "-topk8", "-nocrypt", "-in", "app.pem", "-out", "app8.pem",
+        ],
+    )
+    .await;
+    assert!(
+        std::fs::read_to_string(e.dir.join("app8.pem"))
+            .unwrap()
+            .starts_with("-----BEGIN PRIVATE KEY-----")
+    );
+    e.settings.private_key_path = e.dir.join("app8.pem");
+    let forge = e.installed_forge().await;
+    forge.prepare(&TaskId("t-1".into())).await.unwrap();
+    let mints = e
+        .fake
+        .requests("POST", "/app/installations/42/access_tokens");
+    check_jwt(
+        mints[0].auth.strip_prefix("Bearer ").unwrap(),
+        &e.public_der,
+    );
 }
 
 fn task(id: &str) -> Task {
@@ -216,12 +283,10 @@ async fn token_is_minted_for_one_repo_without_workflows_and_cached() {
     assert!(!mints[0].body.contains("workflows"));
 
     // The JWT is RS256, signed with the App key, issued by the App.
-    let jwt = mints[0].auth.strip_prefix("Bearer ").unwrap();
-    let key = jsonwebtoken::DecodingKey::from_rsa_pem(e.public_pem.as_bytes()).unwrap();
-    let mut v = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::RS256);
-    v.set_required_spec_claims(&["exp", "iat", "iss"]);
-    v.set_issuer(&["99"]);
-    jsonwebtoken::decode::<Value>(jwt, &key, &v).unwrap();
+    check_jwt(
+        mints[0].auth.strip_prefix("Bearer ").unwrap(),
+        &e.public_der,
+    );
 
     let up = forge.upstream(&t1).unwrap();
     assert_eq!(up.url, format!("{}/octo/test.git", e.urls.web));
@@ -344,6 +409,7 @@ async fn sign_in_callback_with_a_wrong_state_is_refused() {
     assert!(me.signed_in);
     assert_eq!(me.user.as_deref(), Some("octo"));
     assert_eq!(me.repository.as_deref(), Some("octo/test"));
+    assert_eq!(me.forge, muster_proto::api::ForgeKind::Github);
 
     // The state is good once.
     let (code, _, _) = tb.http("GET", &right, &[], "").await;

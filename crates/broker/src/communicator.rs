@@ -8,10 +8,10 @@
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use muster_proto::api::{Live, Session, SessionState, Step, StepKind};
+use muster_proto::api::{Live, Session, SessionState, Step, StepKind, Task, TaskStatus};
 use muster_proto::{SessionId, WorkerId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -26,7 +26,14 @@ use crate::{Broker, db, now_ms};
 pub trait Communicator: Send + Sync + 'static {
     /// A line for the communicator: from the person (`from` = "You") or from a session.
     fn hear(&self, broker: Broker, from: String, text: String);
+
+    /// A task changed state (Ready, Failed, Merged). Notes within [`NOTE_WINDOW`] share one
+    /// turn. The default ignores them.
+    fn note(&self, _broker: Broker, _line: String) {}
 }
+
+/// Task notes that arrive within this window go to the communicator as one turn.
+pub const NOTE_WINDOW: Duration = Duration::from_secs(2);
 
 /// Used until the real communicator is added.
 pub struct StubCommunicator;
@@ -107,11 +114,30 @@ impl Settings {
     }
 }
 
+/// One queued turn.
+enum Item {
+    Line {
+        from: String,
+        text: String,
+    },
+    /// Every task note collected when this turn starts.
+    Notes,
+}
+
+/// Task notes waiting for their turn.
+#[derive(Default)]
+struct Notes {
+    lines: Vec<String>,
+    /// A note turn is waiting (window or queue); new notes join it. Never more than one.
+    queued: bool,
+}
+
 pub struct ClaudeCommunicator {
     settings: Arc<Settings>,
-    queue: OnceLock<mpsc::UnboundedSender<(String, String)>>,
+    queue: OnceLock<mpsc::UnboundedSender<Item>>,
     /// Lines heard and not answered yet (the one running included).
     pending: Arc<AtomicUsize>,
+    notes: Arc<Mutex<Notes>>,
 }
 
 impl ClaudeCommunicator {
@@ -120,32 +146,102 @@ impl ClaudeCommunicator {
             settings: Arc::new(settings),
             queue: OnceLock::new(),
             pending: Arc::new(AtomicUsize::new(0)),
+            notes: Arc::new(Mutex::new(Notes::default())),
+        }
+    }
+
+    fn queue(&self, broker: &Broker) -> mpsc::UnboundedSender<Item> {
+        self.queue
+            .get_or_init(|| {
+                let (tx, mut rx) = mpsc::unbounded_channel::<Item>();
+                let settings = self.settings.clone();
+                let pending = self.pending.clone();
+                let notes = self.notes.clone();
+                let b = broker.clone();
+                tokio::spawn(async move {
+                    while let Some(item) = rx.recv().await {
+                        match item {
+                            Item::Line { from, text } => {
+                                let prompt = if from == "You" {
+                                    text.clone()
+                                } else {
+                                    wrap_untrusted("chat", Some(&from), &text)
+                                };
+                                run_turn(&settings, &b, &format!("{from}: {text}"), &prompt, &from)
+                                    .await;
+                            }
+                            Item::Notes => {
+                                let lines = {
+                                    let mut n = notes.lock().unwrap_or_else(|e| e.into_inner());
+                                    n.queued = false;
+                                    std::mem::take(&mut n.lines)
+                                };
+                                if !lines.is_empty() {
+                                    let text = lines.join("\n");
+                                    let prompt =
+                                        wrap_untrusted("worker-output", Some("Muster"), &text);
+                                    run_turn(
+                                        &settings,
+                                        &b,
+                                        &format!("Muster: {text}"),
+                                        &prompt,
+                                        "You",
+                                    )
+                                    .await;
+                                }
+                            }
+                        }
+                        pending.fetch_sub(1, Ordering::SeqCst);
+                    }
+                });
+                tx
+            })
+            .clone()
+    }
+
+    fn send(&self, broker: &Broker, item: Item) {
+        let tx = self.queue(broker);
+        if self.pending.fetch_add(1, Ordering::SeqCst) > 0 {
+            broker.communicator_step(StepKind::Notice, "Queued until the current turn ends", None);
+        }
+        if tx.send(item).is_err() {
+            self.pending.fetch_sub(1, Ordering::SeqCst);
+            tracing::error!("the communicator loop is gone");
         }
     }
 }
 
 impl Communicator for ClaudeCommunicator {
     fn hear(&self, broker: Broker, from: String, text: String) {
-        let tx = self.queue.get_or_init(|| {
-            let (tx, mut rx) = mpsc::unbounded_channel::<(String, String)>();
-            let settings = self.settings.clone();
-            let pending = self.pending.clone();
-            let b = broker.clone();
-            tokio::spawn(async move {
-                while let Some((from, text)) = rx.recv().await {
-                    run_turn(&settings, &b, &from, &text).await;
-                    pending.fetch_sub(1, Ordering::SeqCst);
-                }
-            });
-            tx
+        self.send(&broker, Item::Line { from, text });
+    }
+
+    fn note(&self, broker: Broker, line: String) {
+        {
+            let mut n = self.notes.lock().unwrap_or_else(|e| e.into_inner());
+            // Never dropped: a waiting turn takes every line collected until it starts.
+            n.lines.push(line);
+            if n.queued {
+                return;
+            }
+            n.queued = true;
+        }
+        let queue = self.queue(&broker);
+        let pending = self.pending.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(NOTE_WINDOW).await;
+            if pending.fetch_add(1, Ordering::SeqCst) > 0 {
+                broker.communicator_step(
+                    StepKind::Notice,
+                    "Queued until the current turn ends",
+                    None,
+                );
+            }
+            if queue.send(Item::Notes).is_err() {
+                pending.fetch_sub(1, Ordering::SeqCst);
+                tracing::error!("the communicator loop is gone");
+            }
         });
-        if self.pending.fetch_add(1, Ordering::SeqCst) > 0 {
-            broker.communicator_step(StepKind::Notice, "Queued until the current turn ends", None);
-        }
-        if tx.send((from, text)).is_err() {
-            self.pending.fetch_sub(1, Ordering::SeqCst);
-            tracing::error!("the communicator loop is gone");
-        }
     }
 }
 
@@ -184,6 +280,37 @@ impl Broker {
             session: SessionId(SESSION.into()),
             step,
         });
+    }
+
+    /// Tell the communicator that a task is Ready (pull request open), Failed or Merged.
+    pub(crate) fn note_task(&self, t: &Task) {
+        let status = match t.status {
+            TaskStatus::Ready => "ready",
+            TaskStatus::Failed => "failed",
+            TaskStatus::Merged => "merged",
+            _ => return,
+        };
+        let worker = t
+            .worker
+            .as_ref()
+            .map(|w| {
+                self.state()
+                    .workers
+                    .get(w)
+                    .map(|r| r.worker.name.clone())
+                    .unwrap_or_else(|| w.0.clone())
+            })
+            .unwrap_or_else(|| "none".into());
+        let pr = t
+            .pull_request
+            .as_ref()
+            .map(|p| format!(", pull request #{}", p.number))
+            .unwrap_or_default();
+        let line = format!(
+            "Task {} \"{}\" on worker {worker}: {status}{pr}",
+            t.id, t.title
+        );
+        self.0.communicator.note(self.clone(), line);
     }
 
     fn communicator_state(&self, state: SessionState) {
@@ -270,16 +397,13 @@ enum End {
     Failed(String),
 }
 
-async fn run_turn(settings: &Settings, broker: &Broker, from: &str, text: &str) {
+/// One turn: `shown` is the Prompt step, `prompt` what claude reads, `reply_to` who gets the
+/// answer.
+async fn run_turn(settings: &Settings, broker: &Broker, shown: &str, prompt: &str, reply_to: &str) {
     broker.communicator_state(SessionState::Working);
-    broker.communicator_step(StepKind::Prompt, &format!("{from}: {text}"), None);
-    let prompt = if from == "You" {
-        text.to_string()
-    } else {
-        wrap_untrusted("chat", Some(from), text)
-    };
+    broker.communicator_step(StepKind::Prompt, shown, None);
     let mut conv = broker.conversation().await;
-    let (end, saw_event) = match turn(settings, broker, &conv, &prompt).await {
+    let (end, saw_event) = match turn(settings, broker, &conv, prompt).await {
         Ok(x) => x,
         Err(e) => (
             End::Failed(format!("The communicator could not start: {e}")),
@@ -293,12 +417,12 @@ async fn run_turn(settings: &Settings, broker: &Broker, from: &str, text: &str) 
     match end {
         End::Answer(a) => {
             broker.communicator_step(StepKind::Done, "Turn done", None);
-            broker.post_message("communicator", from, &a).await;
+            broker.post_message("communicator", reply_to, &a).await;
         }
         End::Failed(why) => {
             tracing::warn!("communicator turn failed: {why}");
             broker.communicator_step(StepKind::Notice, &why, None);
-            broker.post_message("communicator", from, &why).await;
+            broker.post_message("communicator", reply_to, &why).await;
         }
     }
     broker.communicator_state(SessionState::Idle);

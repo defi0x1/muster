@@ -127,19 +127,24 @@ impl Broker {
                             decided_in: None,
                         };
                         st.approvals.insert(approval.clone(), a.clone());
+                        let asked = task.as_ref().map(|t| st.approvals_for(t));
                         let s = set_session_state(&mut st, &session, SessionState::NeedsYou);
                         let t =
                             task.and_then(|t| set_task_status(&mut st, &t, TaskStatus::NeedsYou));
-                        Some((a, s, t))
+                        Some((a, s, t, asked))
                     }
                 };
-                let Some((a, s, t)) = made else {
+                let Some((a, s, t, asked)) = made else {
                     return self
                         .drop_frame(worker, &approval.0, "approval id already used")
                         .await;
                 };
                 self.save(db::APPROVAL, &a.id.0, &a).await;
-                self.record(&worker.0, "approval.ask", &a.id.0, "kept", None)
+                let detail = match (&a.task, asked) {
+                    (Some(t), Some(n)) => format!("task={t} approvals={n}"),
+                    _ => "own".into(),
+                };
+                self.record_detail(&worker.0, "approval.ask", &a.id.0, detail)
                     .await;
                 self.live(Live::Approval(a));
                 self.publish(s, t).await;
@@ -272,6 +277,7 @@ impl Broker {
             }
             let s = set_session_state(&mut st, session, SessionState::Working);
             let task = st.sessions.get(session).and_then(|s| s.info.task.clone());
+            let task = task.filter(|t| !st.tasks.get(t).is_some_and(settled));
             let t = task.and_then(|t| set_task_status(&mut st, &t, TaskStatus::Working));
             (s, t)
         };
@@ -378,6 +384,9 @@ impl Broker {
                 };
                 self.record("broker", "pull_request.open", &task.id.0, "kept", None)
                     .await;
+                if let Some(t) = &t {
+                    self.note_task(t);
+                }
                 self.publish(None, t).await;
             }
             Err(e) => {
@@ -389,7 +398,7 @@ impl Broker {
     }
 
     async fn session_ended(&self, worker: &WorkerId, session: &SessionId, outcome: Outcome) {
-        let (s, t, tid) = {
+        let (s, t, tid, asked) = {
             let mut st = self.state();
             let s = set_session_state(&mut st, session, SessionState::Ended);
             if let Some(x) = st.sessions.get_mut(session) {
@@ -399,21 +408,47 @@ impl Broker {
             let tid = st.sessions.get(session).and_then(|s| s.info.task.clone());
             let t = tid.clone().and_then(|tid| {
                 let task = st.tasks.get(&tid)?;
+                // A task whose pull request is open or merged keeps that status: closing the
+                // worker's tab afterwards does not make it stopped.
+                if settled(task) {
+                    return None;
+                }
+                let before = task.status;
                 let status = match outcome {
                     Outcome::Failed => TaskStatus::Failed,
                     Outcome::Stopped => TaskStatus::Stopped,
                     Outcome::Done if task.pull_request.is_some() => TaskStatus::Ready,
                     Outcome::Done => TaskStatus::Failed,
                 };
-                set_task_status(&mut st, &tid, status)
+                set_task_status(&mut st, &tid, status).map(|t| (t, before))
             });
-            (s, t, tid)
+            let asked = tid.as_ref().map(|t| st.approvals_for(t));
+            (s, t, tid, asked)
         };
-        self.record(&worker.0, "session.end", &session.0, "kept", None)
-            .await;
+        match (&tid, asked) {
+            (Some(t), Some(n)) => {
+                self.record_detail(
+                    &worker.0,
+                    "session.end",
+                    &session.0,
+                    format!("task={t} approvals={n}"),
+                )
+                .await
+            }
+            _ => {
+                self.record(&worker.0, "session.end", &session.0, "kept", None)
+                    .await
+            }
+        }
         if let Some(tid) = &tid {
             self.end_git(tid).await;
         }
+        let t = t.map(|(t, before)| {
+            if t.status != before {
+                self.note_task(&t);
+            }
+            t
+        });
         self.publish(s, t).await;
         self.publish_worker(worker).await;
         self.start_queued().await;
@@ -689,6 +724,12 @@ pub(crate) fn set_session_state(
     let x = st.sessions.get_mut(s)?;
     x.info.state = state;
     Some(x.info.clone())
+}
+
+/// A task whose pull request is open (Ready) or merged: a later session end, reconnect or
+/// disconnect leaves its status alone.
+pub(crate) fn settled(t: &Task) -> bool {
+    t.status == TaskStatus::Merged || (t.status == TaskStatus::Ready && t.pull_request.is_some())
 }
 
 pub(crate) fn set_task_status(st: &mut St, t: &TaskId, status: TaskStatus) -> Option<Task> {

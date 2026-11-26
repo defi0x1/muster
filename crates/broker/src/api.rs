@@ -195,6 +195,7 @@ async fn me(State(b): State<Broker>, headers: HeaderMap) -> Json<Me> {
         signed_in: user.is_some(),
         user,
         repository: b.0.forge.repository(),
+        forge: b.0.forge.kind(),
     })
 }
 
@@ -618,6 +619,7 @@ async fn task_merge(
     b.end_git(&tid).await;
     b.save(db::TASK, &id, &task).await;
     b.record("You", "task.merge", &id, "kept", None).await;
+    b.note_task(&task);
     b.live(Live::Task(task.clone()));
     Ok(Json(task))
 }

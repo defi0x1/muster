@@ -2,6 +2,7 @@ import type { Session } from "./gen/Session";
 import type { Task } from "./gen/Task";
 import type { Worker } from "./gen/Worker";
 import type { AgentLogin } from "./gen/AgentLogin";
+import type { ForgeKind } from "./gen/ForgeKind";
 
 /** The six status words (SPEC Vocabulary). Always shown with an icon. */
 export type StKind = "need" | "failed" | "working" | "ready" | "asleep" | "offline";
@@ -78,3 +79,7 @@ export const LOGIN: Record<AgentLogin, string> = {
   broker_env: "From the website, in the agent's environment",
   own: "The login already on this worker",
 };
+
+/** The pull request link's words: "Open on GitHub" only when the forge is GitHub. */
+export const openPullRequestLabel = (forge: ForgeKind | undefined): string =>
+  forge === "github" ? "Open on GitHub" : "Open pull request";

@@ -1,14 +1,14 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { api } from "../api";
+import { api, useMe } from "../api";
 import type { Message } from "../gen/Message";
 import type { Say } from "../gen/Say";
 import type { Snapshot } from "../gen/Snapshot";
 import type { Step } from "../gen/Step";
 import type { Task } from "../gen/Task";
 import { useApply } from "../live";
-import { taskDetail, taskStatus } from "../status";
+import { openPullRequestLabel, taskDetail, taskStatus } from "../status";
 import { NeedsYou } from "./Chat";
 import { clock, St, useAct } from "./common";
 import { Screen } from "./Screen";
@@ -136,6 +136,7 @@ function Changes({ t, worker }: { t: Task; worker?: string }) {
   const apply = useApply();
   const merge = useAct(() => api.post<Task>(`/api/tasks/${t.id}/merge`), (r) => apply({ type: "task", ...r }));
   const pr = t.pull_request;
+  const forge = useMe().data?.forge;
   return (
     <>
       {pr ? (
@@ -149,7 +150,7 @@ function Changes({ t, worker }: { t: Task; worker?: string }) {
             {pr.merged ? null : (
               <button className="btn good" disabled={merge.isPending} onClick={() => merge.mutate(undefined)}>Merge pull request #{pr.number}</button>
             )}
-            <a className="btn" href={pr.url} target="_blank" rel="noreferrer">Open on GitHub</a>
+            <a className="btn" href={pr.url} target="_blank" rel="noreferrer">{openPullRequestLabel(forge)}</a>
           </div>
         </div>
       ) : (

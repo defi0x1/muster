@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use jsonwebtoken::{Algorithm, EncodingKey, Header};
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use muster_git_proxy::Credential;
 use muster_proto::TaskId;
 use muster_proto::api::{PullRequest, Task};
@@ -90,7 +91,7 @@ struct Token {
 pub struct GitHubForge {
     settings: GitHubSettings,
     urls: GitHubUrls,
-    key: EncodingKey,
+    key: ring::signature::RsaKeyPair,
     client: reqwest::Client,
     install_file: PathBuf,
     install: Mutex<Option<Installation>>,
@@ -99,6 +100,31 @@ pub struct GitHubForge {
 
 fn err(e: impl std::fmt::Display) -> ForgeError {
     ForgeError::Other(e.to_string())
+}
+
+/// The App's private key from PEM: PKCS#1 (`BEGIN RSA PRIVATE KEY`, what GitHub gives) or
+/// PKCS#8 (`BEGIN PRIVATE KEY`).
+fn rsa_key_from_pem(pem: &[u8]) -> Result<ring::signature::RsaKeyPair, ForgeError> {
+    let bad = |why: &str| err(format!("the App private key is not an RSA PEM key: {why}"));
+    let text = std::str::from_utf8(pem).map_err(|_| bad("not text"))?;
+    let label = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("-----BEGIN ")?.strip_suffix("-----"))
+        .ok_or_else(|| bad("no BEGIN line"))?;
+    let body: String = text
+        .lines()
+        .map(str::trim)
+        .skip_while(|l| !l.starts_with("-----BEGIN "))
+        .skip(1)
+        .take_while(|l| !l.starts_with("-----END "))
+        .collect();
+    let der = STANDARD.decode(body).map_err(|_| bad("bad base64"))?;
+    match label {
+        "RSA PRIVATE KEY" => ring::signature::RsaKeyPair::from_der(&der),
+        "PRIVATE KEY" => ring::signature::RsaKeyPair::from_pkcs8(&der),
+        _ => return Err(bad(label)),
+    }
+    .map_err(|e| bad(&e.to_string()))
 }
 
 impl GitHubForge {
@@ -116,8 +142,7 @@ impl GitHubForge {
                     settings.private_key_path.display()
                 ))
             })?;
-        let key = EncodingKey::from_rsa_pem(&pem)
-            .map_err(|e| err(format!("the App private key is not an RSA PEM key: {e}")))?;
+        let key = rsa_key_from_pem(&pem)?;
         let install_file = data_dir.join("github-installation.json");
         let install = match tokio::fs::read_to_string(&install_file).await {
             Ok(s) => serde_json::from_str(&s).ok(),
@@ -160,7 +185,22 @@ impl GitHubForge {
             exp: now + 9 * 60,
             iss: self.settings.app_id.to_string(),
         };
-        jsonwebtoken::encode(&Header::new(Algorithm::RS256), &claims, &self.key).map_err(err)
+        let b64 = |b: &[u8]| URL_SAFE_NO_PAD.encode(b);
+        let input = format!(
+            "{}.{}",
+            b64(br#"{"alg":"RS256","typ":"JWT"}"#),
+            b64(&serde_json::to_vec(&claims).map_err(err)?)
+        );
+        let mut sig = vec![0u8; self.key.public().modulus_len()];
+        self.key
+            .sign(
+                &ring::signature::RSA_PKCS1_SHA256,
+                &ring::rand::SystemRandom::new(),
+                input.as_bytes(),
+                &mut sig,
+            )
+            .map_err(|_| err("signing the App JWT failed"))?;
+        Ok(format!("{input}.{}", b64(&sig)))
     }
 
     fn api(&self, method: Method, path: &str, bearer: &str) -> RequestBuilder {
@@ -342,6 +382,10 @@ fn parse_utc(s: &str) -> Option<u64> {
 }
 
 impl Forge for GitHubForge {
+    fn kind(&self) -> muster_proto::api::ForgeKind {
+        muster_proto::api::ForgeKind::Github
+    }
+
     fn repository(&self) -> Option<String> {
         self.installation().map(|i| i.repository)
     }

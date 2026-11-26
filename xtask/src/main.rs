@@ -37,7 +37,7 @@ const NET_OR_CLOCK: &[&str] = &[
 const GITHUB_HOLDERS: &[&str] = &["muster-broker", "muster-git-proxy"];
 
 /// Crates that can hold GitHub credentials. Only GITHUB_HOLDERS may depend on them directly.
-const GITHUB_CREDENTIAL_CRATES: &[&str] = &["octocrab", "jsonwebtoken"];
+const GITHUB_CREDENTIAL_CRATES: &[&str] = &["octocrab"];
 
 /// Machine-side crates. They may never depend on a GITHUB_HOLDER, directly or not.
 fn is_worker_side(name: &str) -> bool {

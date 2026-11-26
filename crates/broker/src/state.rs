@@ -161,6 +161,14 @@ impl State {
         Ok(s)
     }
 
+    /// Approvals asked so far for this task (audit).
+    pub fn approvals_for(&self, t: &TaskId) -> usize {
+        self.approvals
+            .values()
+            .filter(|a| a.task.as_ref() == Some(t))
+            .count()
+    }
+
     pub fn next_conn_id(&mut self) -> u64 {
         self.next_conn += 1;
         self.next_conn

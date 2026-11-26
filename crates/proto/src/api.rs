@@ -234,6 +234,10 @@ pub struct AuditEvent {
     pub route: String,
     /// The rule that decided, for policy checks.
     pub rule: Option<String>,
+    /// A short fact such as `approvals=3`. Left out when empty, so older lines hash the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub detail: Option<String>,
 }
 
 /// Everything the Home screen needs in one read.
@@ -296,6 +300,15 @@ pub struct ApiError {
     pub error: String,
 }
 
+/// Where pull requests live: GitHub, or the local fake forge (tests and trying Muster out).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ForgeKind {
+    Github,
+    Fake,
+}
+
 /// GET `/api/me`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -303,6 +316,7 @@ pub struct Me {
     pub signed_in: bool,
     pub user: Option<String>,
     pub repository: Option<String>,
+    pub forge: ForgeKind,
 }
 
 /// POST `/api/sessions/{id}/control`: take or give back control of a session's screen.
