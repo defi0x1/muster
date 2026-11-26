@@ -26,12 +26,25 @@ enum Command {
         /// Where SQLite and the audit log live. Default: ~/.muster/broker
         #[arg(long)]
         data: Option<PathBuf>,
+        /// Use the fake forge (the default): a bare repository in <data>/fake-forge, copied once
+        /// from this local Git repository, or empty with one commit when no path is given.
+        #[arg(long, value_name = "REPO", num_args = 0..=1, default_missing_value = "", conflicts_with = "github")]
+        fake_forge: Option<PathBuf>,
+        /// Use the GitHub App in <data>/github-app.json (create it at /setup/github).
+        #[arg(long)]
+        github: bool,
     },
     /// MCP server on stdio, started by an agent. Never started by hand.
     Mcp {
         /// The communicator's tools (list_workers, list_tasks, propose_plan, send).
         #[arg(long)]
         communicator: bool,
+        /// One worker session's peer tools (send, whoami).
+        #[arg(long)]
+        session: bool,
+        /// The session's socket, with --session.
+        #[arg(long)]
+        sock: Option<PathBuf>,
     },
     /// Run a worker in this terminal tab, for the current folder.
     Worker(muster_worker::Args),
@@ -45,11 +58,26 @@ async fn main() -> anyhow::Result<()> {
     let filter =
         tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     match cli.command {
-        Command::Broker { port, data } => {
+        Command::Broker {
+            port,
+            data,
+            fake_forge,
+            github,
+        } => {
             tracing_subscriber::fmt().with_env_filter(filter).init();
-            broker(port, data).await
+            broker(port, data, fake_forge, github).await
         }
-        Command::Mcp { communicator } => {
+        Command::Mcp {
+            communicator,
+            session,
+            sock,
+        } => {
+            if session {
+                // Nothing is logged: stdout is JSON-RPC and the tab may be in raw mode.
+                let sock = sock.context("--session needs --sock")?;
+                muster_worker::serve_session(sock).await?;
+                return Ok(());
+            }
             // stdout carries JSON-RPC: logs go to stderr.
             tracing_subscriber::fmt()
                 .with_env_filter(filter)
@@ -68,14 +96,34 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
-async fn broker(port: u16, data: Option<PathBuf>) -> anyhow::Result<()> {
+async fn broker(
+    port: u16,
+    data: Option<PathBuf>,
+    fake_forge: Option<PathBuf>,
+    github: bool,
+) -> anyhow::Result<()> {
     let data = match data {
         Some(d) => d,
         None => std::env::var_os("HOME")
             .map(|h| PathBuf::from(h).join(".muster").join("broker"))
             .context("HOME is not set; pass --data")?,
     };
+    tokio::fs::create_dir_all(&data)
+        .await
+        .with_context(|| format!("creating {}", data.display()))?;
     let mut config = muster_broker::Config::new(data.clone());
+    config.forge = if github {
+        let file = data.join("github-app.json");
+        let settings = muster_broker::GitHubSettings::load(&file).await.with_context(|| {
+            format!("no GitHub App yet: run `muster broker`, open http://127.0.0.1:{port}/setup/github")
+        })?;
+        std::sync::Arc::new(
+            muster_broker::GitHubForge::open(settings, Default::default(), &data).await?,
+        )
+    } else {
+        let source = fake_forge.filter(|p| !p.as_os_str().is_empty());
+        std::sync::Arc::new(muster_broker::FakeForge::open(&data, source.as_deref()).await?)
+    };
     config.communicator = std::sync::Arc::new(muster_broker::ClaudeCommunicator::new(
         muster_broker::CommunicatorSettings::new(data.clone()),
     ));
