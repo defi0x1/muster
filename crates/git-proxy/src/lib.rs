@@ -13,6 +13,7 @@ mod pack;
 pub mod pkt;
 mod policy;
 mod proxy;
+pub mod scan;
 mod upstream;
 
 pub use proxy::{

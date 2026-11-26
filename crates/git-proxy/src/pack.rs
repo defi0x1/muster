@@ -9,8 +9,17 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command as Proc, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::pkt::Command;
+use crate::scan::{self, ScanLimits, TIMED_OUT};
+
+/// Wall-clock limit for inspecting one pack.
+const INSPECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Most tree entries read while inspecting one pack.
+const MAX_TREE_ENTRIES: usize = 200_000;
+/// The modes git writes in trees. Anything else (such as a zero-padded `040000`) is refused.
+const CANONICAL_MODES: [&str; 5] = ["100644", "100755", "120000", "40000", "160000"];
 
 /// Why a pack was not accepted.
 #[derive(Debug, thiserror::Error)]
@@ -45,10 +54,6 @@ pub(crate) struct PackSource<'a> {
     pub file: &'a mut File,
     pub offset: u64,
     pub len: u64,
-}
-
-fn is_workflow_path(p: &str) -> bool {
-    p == ".github/workflows" || p.starts_with(".github/workflows/")
 }
 
 /// `git` with no system or global config, a minimal environment, run in `dir`.
@@ -145,36 +150,62 @@ fn parse_tree(data: &[u8], oid_len: usize) -> Vec<(String, String, String)> {
     out
 }
 
-/// Feeds the pack to `git index-pack --stdin` in `dir`.
-fn index_pack(dir: &Path, pack: &mut PackSource<'_>) -> Result<(), InspectError> {
+/// Feeds the pack to `git index-pack --stdin` in `dir`; kills it at `deadline`.
+fn index_pack(
+    dir: &Path,
+    pack: &mut PackSource<'_>,
+    deadline: Instant,
+) -> Result<(), InspectError> {
     let mut child = git(dir)
         .args(["index-pack", "--stdin"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()?;
-    let Some(mut stdin) = child.stdin.take() else {
+    let (Some(mut stdin), Some(mut stderr)) = (child.stdin.take(), child.stderr.take()) else {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(InspectError::Internal("index-pack stdin missing".into()));
+        return Err(InspectError::Internal("index-pack pipes missing".into()));
     };
-    pack.file.seek(SeekFrom::Start(pack.offset))?;
+    if let Err(e) = pack.file.seek(SeekFrom::Start(pack.offset)) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(e.into());
+    }
     let src = Read::take(&mut *pack.file, pack.len);
-    // Write stdin on its own thread so a full stderr pipe cannot deadlock us.
-    let out = std::thread::scope(|s| {
-        let writer = s.spawn(move || {
+    // Write stdin and read stderr on their own threads so neither pipe can block the wait.
+    // Killing the child ends both.
+    let (status, err) = std::thread::scope(|s| {
+        s.spawn(move || {
             let mut src = src;
             // index-pack may exit early on a bad pack; a broken pipe is expected then.
             let _ = io::copy(&mut src, &mut stdin);
         });
-        let out = child.wait_with_output();
-        let _ = writer.join();
-        out
-    })?;
-    if out.status.success() {
+        let reader = s.spawn(move || {
+            let mut v = Vec::new();
+            let _ = stderr.read_to_end(&mut v);
+            v
+        });
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break Ok(st),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Ok(None) => break Err(InspectError::Refused(TIMED_OUT.into())),
+                Err(e) => break Err(e.into()),
+            }
+        };
+        if status.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        (status, reader.join().unwrap_or_default())
+    });
+    if status?.success() {
         return Ok(());
     }
-    let err = String::from_utf8_lossy(&out.stderr);
+    let err = String::from_utf8_lossy(&err);
     let line = err
         .lines()
         .find(|l| l.starts_with("fatal"))
@@ -191,8 +222,17 @@ pub(crate) fn inspect(
     mut pack: PackSource<'_>,
     cmd: &Command,
     max_blob: u64,
+    max_object: u64,
     tmp_root: &Path,
 ) -> Result<Inspection, InspectError> {
+    let deadline = Instant::now() + INSPECT_TIMEOUT;
+    let late = || {
+        if Instant::now() >= deadline {
+            refused(TIMED_OUT.into())
+        } else {
+            Ok(())
+        }
+    };
     if pack.len == 0 {
         // The new tip is an object the server already has.
         if cmd.is_create() || cmd.old == cmd.new {
@@ -207,18 +247,26 @@ pub(crate) fn inspect(
             short(&cmd.new)
         ));
     }
-    let mut magic = [0u8; 4];
+    let sha256 = cmd.new.len() == 64;
+    let oid_len = if sha256 { 32 } else { 20 };
+
+    // Entry sizes and delta result sizes, before index-pack materialises anything. A whole object
+    // over `max_blob` (up to `max_object`) is left to the check after index-pack, which can name
+    // its path; a delta cannot expand past `max_blob`.
     pack.file.seek(SeekFrom::Start(pack.offset))?;
-    if pack.len < 4 || pack.file.read_exact(&mut magic).is_err() || &magic != b"PACK" {
-        return refused("data after the ref commands is not a pack".into());
-    }
+    let reader = BufReader::new(Read::take(&mut *pack.file, pack.len));
+    let lim = ScanLimits {
+        oid_len,
+        max_delta: max_blob,
+        max_object: max_object.max(max_blob),
+        deadline: Some(deadline),
+    };
+    scan::check(reader, lim).map_err(InspectError::Refused)?;
 
     let tmp = tempfile::Builder::new()
         .prefix("push-")
         .tempdir_in(tmp_root)?;
     let dir = tmp.path();
-    let sha256 = cmd.new.len() == 64;
-    let oid_len = if sha256 { 32 } else { 20 };
     let mut init = git(dir);
     init.args(["init", "--bare", "-q"]);
     if sha256 {
@@ -230,7 +278,7 @@ pub(crate) fn inspect(
 
     // index-pack resolves every delta from the pack alone. A thin pack (deltas against objects
     // the server has) fails here; the proxy advertises no-thin so git does not send one.
-    index_pack(dir, &mut pack)?;
+    index_pack(dir, &mut pack, deadline)?;
 
     // Every object in the pack, with its full (undeltified) size.
     let out = git(dir)
@@ -262,6 +310,7 @@ pub(crate) fn inspect(
     let mut seen = HashSet::new();
     let mut queue = VecDeque::from([cmd.new.clone()]);
     while let Some(c) = queue.pop_front() {
+        late()?;
         if c == cmd.old {
             found_old = true;
             continue;
@@ -275,13 +324,19 @@ pub(crate) fn inspect(
                 short(&c)
             )));
         };
+        // As git reads it: `tree` first, then the `parent` lines right after it. A `parent`
+        // header anywhere later is not a parent.
         let text = String::from_utf8_lossy(&data);
-        for line in text.lines().take_while(|l| !l.is_empty()) {
-            if let Some(t) = line.strip_prefix("tree ") {
-                commits.push(t.to_string());
-            } else if let Some(p) = line.strip_prefix("parent ") {
-                queue.push_back(p.to_string());
-            }
+        let mut lines = text.split('\n');
+        let Some(tree) = lines.next().and_then(|l| l.strip_prefix("tree ")) else {
+            return refused(format!("commit {} has no tree line first", short(&c)));
+        };
+        commits.push(tree.to_string());
+        for line in lines {
+            let Some(p) = line.strip_prefix("parent ") else {
+                break;
+            };
+            queue.push_back(p.to_string());
         }
     }
 
@@ -302,52 +357,93 @@ pub(crate) fn inspect(
         }
     }
 
-    // Walk only trees that are in the pack: anything in the pack at or under
-    // .github/workflows is a change there.
+    // Walk only trees that are in the pack, each tree once (by oid, whatever path it is under).
+    let mut trees: HashMap<String, Vec<(String, String, String)>> = HashMap::new();
     let mut blob_paths: HashMap<String, String> = HashMap::new();
-    let mut seen_trees = HashSet::new();
-    let mut workflow_tree: Option<String> = None;
+    let mut budget = MAX_TREE_ENTRIES;
     for root in &commits {
         let mut stack = vec![(root.clone(), String::new())];
         while let Some((tree, prefix)) = stack.pop() {
-            if !objects.contains_key(&tree) || !seen_trees.insert((tree.clone(), prefix.clone())) {
+            if !objects.contains_key(&tree) || trees.contains_key(&tree) {
                 continue;
             }
+            late()?;
             let Some((_, data)) = odb.get(&tree)? else {
                 return Err(InspectError::Internal(format!(
                     "tree {} unreadable",
                     short(&tree)
                 )));
             };
-            for (mode, name, oid) in parse_tree(&data, oid_len) {
-                if !objects.contains_key(&oid) {
-                    continue; // unchanged: the server already has it
+            let entries = parse_tree(&data, oid_len);
+            budget = match budget.checked_sub(entries.len()) {
+                Some(b) => b,
+                None => {
+                    return refused(format!(
+                        "the push has more than {MAX_TREE_ENTRIES} tree entries to inspect"
+                    ));
                 }
+            };
+            for (mode, name, oid) in &entries {
                 let path = if prefix.is_empty() {
-                    name
+                    name.clone()
                 } else {
                     format!("{prefix}/{name}")
                 };
-                let is_tree = mode == "40000";
-                if is_workflow_path(&path) {
-                    if !is_tree {
-                        return refused(format!(
-                            "changes under .github/workflows are not allowed ({path})"
-                        ));
-                    }
-                    // A changed workflows tree with no new file is a delete or rename; keep
-                    // looking for a file to name.
-                    workflow_tree.get_or_insert(path.clone());
+                if !CANONICAL_MODES.contains(&mode.as_str()) {
+                    return refused(format!("tree entry {path} has a non-canonical mode {mode}"));
                 }
-                if is_tree {
-                    stack.push((oid, path));
+                if !objects.contains_key(oid) {
+                    continue; // unchanged: the server already has it
+                }
+                if mode == "40000" {
+                    stack.push((oid.clone(), path));
                 } else {
-                    blob_paths.entry(oid).or_insert(path);
+                    blob_paths.entry(oid.clone()).or_insert(path);
+                }
+            }
+            trees.insert(tree, entries);
+        }
+    }
+
+    // Anything in the pack at or under .github/workflows is a change there.
+    let find = |tree: &str, name: &str| {
+        trees
+            .get(tree)?
+            .iter()
+            .find(|(_, n, _)| n == name)
+            .map(|(m, _, o)| (m.as_str() == "40000", o.clone()))
+    };
+    for root in &commits {
+        let Some((true, github)) = find(root, ".github") else {
+            continue;
+        };
+        let Some((is_tree, wf)) = find(&github, "workflows") else {
+            continue;
+        };
+        if !objects.contains_key(&wf) {
+            continue;
+        }
+        // Name a changed file if there is one; a changed workflows tree with no new file is a
+        // delete or rename.
+        let mut path = ".github/workflows".to_string();
+        let mut stack = vec![(wf, path.clone())];
+        let mut seen = HashSet::new();
+        'walk: while let Some((tree, prefix)) = stack.pop() {
+            if !is_tree || !seen.insert(tree.clone()) {
+                continue;
+            }
+            for (mode, name, oid) in trees.get(&tree).into_iter().flatten() {
+                if !objects.contains_key(oid) {
+                    continue;
+                }
+                if mode == "40000" {
+                    stack.push((oid.clone(), format!("{prefix}/{name}")));
+                } else {
+                    path = format!("{prefix}/{name}");
+                    break 'walk;
                 }
             }
         }
-    }
-    if let Some(path) = workflow_tree {
         return refused(format!(
             "changes under .github/workflows are not allowed ({path})"
         ));
@@ -387,10 +483,9 @@ mod tests {
     }
 
     #[test]
-    fn workflow_paths() {
-        assert!(is_workflow_path(".github/workflows"));
-        assert!(is_workflow_path(".github/workflows/ci.yml"));
-        assert!(!is_workflow_path(".github/CODEOWNERS"));
-        assert!(!is_workflow_path(".github/workflowsx"));
+    fn canonical_modes() {
+        assert!(CANONICAL_MODES.contains(&"40000"));
+        assert!(!CANONICAL_MODES.contains(&"040000"));
+        assert!(!CANONICAL_MODES.contains(&"100664"));
     }
 }

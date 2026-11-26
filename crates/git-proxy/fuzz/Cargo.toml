@@ -20,3 +20,10 @@ path = "fuzz_targets/parse_push.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "scan_pack"
+path = "fuzz_targets/scan_pack.rs"
+test = false
+doc = false
+bench = false

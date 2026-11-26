@@ -492,14 +492,14 @@ async fn receive_pack(
         let cmd = cmd.clone();
         let offset = req.pack_offset as u64;
         let len = spooled.kept.saturating_sub(offset);
-        let (max_blob, tmp) = (b.limits.max_blob, st.tmp_dir.clone());
+        let (max_blob, max_body, tmp) = (b.limits.max_blob, b.limits.max_body, st.tmp_dir.clone());
         let joined = tokio::task::spawn_blocking(move || {
             let src = PackSource {
                 file: &mut file,
                 offset,
                 len,
             };
-            let r = pack::inspect(src, &cmd, max_blob, &tmp);
+            let r = pack::inspect(src, &cmd, max_blob, max_body, &tmp);
             (file, r)
         })
         .await;

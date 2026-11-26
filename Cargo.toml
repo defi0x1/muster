@@ -38,6 +38,7 @@ portable-pty = "0.9"
 vt100 = "0.18"
 rustix = { version = "1.1", features = ["process", "termios", "stdio"] }
 tempfile = "3"
+flate2 = "1.1"
 reqwest = { version = "0.12", default-features = false, features = ["stream", "rustls-tls"] }
 proptest = "1"
 # GitHub App JWT (RS256), signed directly; ring is already in the tree through rustls.
