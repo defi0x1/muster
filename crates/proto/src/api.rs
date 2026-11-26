@@ -293,19 +293,3 @@ pub struct WorkerSettings {
 pub struct ApiError {
     pub error: String,
 }
-
-/// GET `/api/me`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct Me {
-    pub signed_in: bool,
-    pub user: Option<String>,
-    pub repository: Option<String>,
-}
-
-/// POST `/api/sessions/{id}/control`: take or give back control of a session's screen.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct Control {
-    pub take: bool,
-}
