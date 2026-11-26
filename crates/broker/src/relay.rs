@@ -1,0 +1,762 @@
+//! The relay: worker frames in, screens to browsers, input and messages to workers.
+//!
+//! Session binding (T-06): every `session` in a worker frame must be bound to the connection the
+//! frame came on. Otherwise the frame is dropped and audited. A frame never names its sender: the
+//! worker id comes from the connection.
+
+use axum::Extension;
+use axum::extract::ws::{Message as WsMsg, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use muster_proto::api::{
+    Approval, ApprovalState, Live, Message, Session, SessionState, Task, TaskKind, TaskStatus,
+};
+use muster_proto::worker::{BrokerMsg, Outcome, StartSession, WorkerMsg};
+use muster_proto::{Agent, MAX_FRAME, MAX_SCREEN_CHUNK, MessageId, SessionId, TaskId, WorkerId};
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::mpsc;
+
+use crate::policy::{self, Action, Caller};
+use crate::state::{Queued, STEPS_KEPT, State as St, Target, overlaps};
+use crate::{Broker, db, new_id, now_ms, random_hex};
+
+fn session_of(msg: &WorkerMsg) -> Option<&SessionId> {
+    match msg {
+        WorkerMsg::Hello { .. } | WorkerMsg::Proof { .. } => None,
+        WorkerMsg::SessionStarted { session }
+        | WorkerMsg::Event { session, .. }
+        | WorkerMsg::Screen { session, .. }
+        | WorkerMsg::PermissionAsk { session, .. }
+        | WorkerMsg::PermissionAnsweredInTab { session, .. }
+        | WorkerMsg::OwnSession { session, .. }
+        | WorkerMsg::OwnedPaths { session, .. }
+        | WorkerMsg::Say { session, .. }
+        | WorkerMsg::Pushed { session, .. }
+        | WorkerMsg::SessionEnded { session, .. } => Some(session),
+    }
+}
+
+async fn send(tx: Option<mpsc::Sender<BrokerMsg>>, msg: BrokerMsg) -> bool {
+    match tx {
+        Some(tx) => tx.send(msg).await.is_ok(),
+        None => false,
+    }
+}
+
+impl Broker {
+    pub(crate) async fn handle_frame(&self, worker: &WorkerId, conn: u64, msg: WorkerMsg) {
+        let Some(session) = session_of(&msg).cloned() else {
+            return self
+                .drop_frame(worker, "-", "handshake frame after welcome")
+                .await;
+        };
+        let accepted = {
+            let st = self.state();
+            match &msg {
+                // Re-bind after a reconnect: only this worker's own, unfinished session.
+                WorkerMsg::SessionStarted { .. } => st.sessions.get(&session).is_some_and(|s| {
+                    &s.info.worker == worker && s.info.state != SessionState::Ended
+                }),
+                // Registers a new session id on this connection.
+                WorkerMsg::OwnSession { .. } => !st.sessions.contains_key(&session),
+                _ => st.bound(&session, worker, conn),
+            }
+        };
+        if !accepted {
+            return self
+                .drop_frame(worker, &session.0, "session not bound to this connection")
+                .await;
+        }
+
+        match msg {
+            WorkerMsg::Hello { .. } | WorkerMsg::Proof { .. } => {}
+            WorkerMsg::SessionStarted { session } => {
+                self.session_started(worker, conn, &session).await
+            }
+            WorkerMsg::Event { session, event } => {
+                {
+                    let mut st = self.state();
+                    if let Some(s) = st.sessions.get_mut(&session) {
+                        s.steps.push_back(event.clone());
+                        if s.steps.len() > STEPS_KEPT {
+                            s.steps.pop_front();
+                        }
+                    }
+                }
+                self.live(Live::Step {
+                    session,
+                    step: event,
+                });
+            }
+            WorkerMsg::Screen { session, data } => {
+                let bytes = match B64.decode(&data) {
+                    Ok(b) if b.len() <= MAX_SCREEN_CHUNK => b,
+                    _ => {
+                        return self
+                            .drop_frame(worker, &session.0, "screen chunk too large or not base64")
+                            .await;
+                    }
+                };
+                if let Some(s) = self.state().sessions.get(&session) {
+                    let _ = s.screen.send(bytes);
+                }
+            }
+            WorkerMsg::PermissionAsk {
+                session,
+                approval,
+                tool,
+                summary,
+            } => {
+                let made = {
+                    let mut st = self.state();
+                    if st.approvals.contains_key(&approval) {
+                        None
+                    } else {
+                        let task = st.sessions.get(&session).and_then(|s| s.info.task.clone());
+                        let a = Approval {
+                            id: approval.clone(),
+                            session: session.clone(),
+                            task: task.clone(),
+                            worker: worker.clone(),
+                            tool,
+                            summary,
+                            state: ApprovalState::Open,
+                            decided_in: None,
+                        };
+                        st.approvals.insert(approval.clone(), a.clone());
+                        let s = set_session_state(&mut st, &session, SessionState::NeedsYou);
+                        let t =
+                            task.and_then(|t| set_task_status(&mut st, &t, TaskStatus::NeedsYou));
+                        Some((a, s, t))
+                    }
+                };
+                let Some((a, s, t)) = made else {
+                    return self
+                        .drop_frame(worker, &approval.0, "approval id already used")
+                        .await;
+                };
+                self.save(db::APPROVAL, &a.id.0, &a).await;
+                self.record(&worker.0, "approval.ask", &a.id.0, "kept", None)
+                    .await;
+                self.live(Live::Approval(a));
+                self.publish(s, t).await;
+            }
+            WorkerMsg::PermissionAnsweredInTab {
+                session,
+                approval,
+                allowed,
+            } => {
+                let done = {
+                    let mut st = self.state();
+                    match st.approvals.get_mut(&approval) {
+                        Some(a) if a.session == session && a.state == ApprovalState::Open => {
+                            a.state = if allowed {
+                                ApprovalState::Approved
+                            } else {
+                                ApprovalState::Denied
+                            };
+                            a.decided_in = Some("tab".into());
+                            let a = a.clone();
+                            let s = set_session_state(&mut st, &session, SessionState::Working);
+                            let t = a
+                                .task
+                                .clone()
+                                .and_then(|t| set_task_status(&mut st, &t, TaskStatus::Working));
+                            Ok((a, s, t))
+                        }
+                        Some(a) if a.session == session => Err(true),
+                        _ => Err(false),
+                    }
+                };
+                let (a, s, t) = match done {
+                    Ok(x) => x,
+                    // The website answered first: whichever answers first wins.
+                    Err(true) => {
+                        return self
+                            .record(
+                                &worker.0,
+                                "approval.late_answer",
+                                &approval.0,
+                                "kept",
+                                Some("approval.first-answer-wins"),
+                            )
+                            .await;
+                    }
+                    Err(false) => {
+                        return self
+                            .drop_frame(worker, &approval.0, "approval not of this session")
+                            .await;
+                    }
+                };
+                self.save(db::APPROVAL, &a.id.0, &a).await;
+                self.record(&worker.0, "approval.answered_in_tab", &a.id.0, "kept", None)
+                    .await;
+                self.live(Live::Approval(a));
+                self.publish(s, t).await;
+            }
+            WorkerMsg::OwnSession {
+                session,
+                title,
+                paths,
+            } => self.own_session(worker, conn, session, title, paths).await,
+            WorkerMsg::OwnedPaths { session, paths } => {
+                let task = {
+                    let mut st = self.state();
+                    let tid = st.sessions.get(&session).and_then(|s| s.info.task.clone());
+                    tid.and_then(|tid| st.tasks.get_mut(&tid)).map(|t| {
+                        for p in paths {
+                            if !t.owned_paths.contains(&p) {
+                                t.owned_paths.push(p);
+                            }
+                        }
+                        t.clone()
+                    })
+                };
+                if let Some(t) = task {
+                    self.save(db::TASK, &t.id.0, &t).await;
+                    self.live(Live::Task(t));
+                }
+            }
+            WorkerMsg::Say { session, to, text } => {
+                self.peer_say(worker, &session, &to, &text).await
+            }
+            WorkerMsg::Pushed {
+                session,
+                head,
+                summary,
+            } => self.pushed(&session, &head, &summary).await,
+            WorkerMsg::SessionEnded { session, outcome } => {
+                self.session_ended(worker, &session, outcome).await
+            }
+        }
+    }
+
+    async fn drop_frame(&self, worker: &WorkerId, target: &str, why: &str) {
+        tracing::warn!("dropped frame from {worker} for {target}: {why}");
+        self.record(
+            &worker.0,
+            "frame.dropped",
+            target,
+            "kept",
+            Some("session-binding"),
+        )
+        .await;
+    }
+
+    /// Save and publish a changed session and task.
+    async fn publish(&self, session: Option<Session>, task: Option<Task>) {
+        if let Some(s) = session {
+            self.live(Live::Session(s));
+        }
+        if let Some(t) = task {
+            self.save(db::TASK, &t.id.0, &t).await;
+            self.live(Live::Task(t));
+        }
+    }
+
+    async fn publish_worker(&self, worker: &WorkerId) {
+        let w = self.state().refresh_worker(worker);
+        if let Some(w) = w {
+            self.live(Live::Worker(w));
+        }
+    }
+
+    async fn session_started(&self, worker: &WorkerId, conn: u64, session: &SessionId) {
+        let (s, t) = {
+            let mut st = self.state();
+            if let Some(s) = st.sessions.get_mut(session) {
+                s.conn = Some(conn);
+            }
+            let s = set_session_state(&mut st, session, SessionState::Working);
+            let task = st.sessions.get(session).and_then(|s| s.info.task.clone());
+            let t = task.and_then(|t| set_task_status(&mut st, &t, TaskStatus::Working));
+            (s, t)
+        };
+        self.record(&worker.0, "session.bind", &session.0, "kept", None)
+            .await;
+        self.publish(s, t).await;
+        self.publish_worker(worker).await;
+        self.flush_queue(worker, session).await;
+    }
+
+    async fn own_session(
+        &self,
+        worker: &WorkerId,
+        conn: u64,
+        session: SessionId,
+        title: String,
+        paths: Vec<String>,
+    ) {
+        let (task, sess, tx) = {
+            let mut st = self.state();
+            let id = fresh_task_id(&st);
+            let task = Task {
+                id: id.clone(),
+                title: title.clone(),
+                goal: title,
+                kind: TaskKind::OwnSession,
+                status: TaskStatus::Working,
+                worker: Some(worker.clone()),
+                agent: Agent::Claude,
+                branch: id.branch(),
+                owned_paths: paths,
+                pull_request: None,
+                reason: None,
+                plan: None,
+            };
+            st.tasks.insert(id.clone(), task.clone());
+            let info = Session {
+                id: session.clone(),
+                task: Some(id),
+                worker: worker.clone(),
+                parent: None,
+                communicator: false,
+                state: SessionState::Working,
+                controlled: false,
+                started_ms: now_ms(),
+            };
+            st.sessions
+                .insert(session.clone(), St::new_sess(info.clone(), Some(conn)));
+            let tx = st.conns.get(worker).map(|c| c.tx.clone());
+            (task, info, tx)
+        };
+        self.new_secret(&task.id).await;
+        self.save(db::TASK, &task.id.0, &task).await;
+        self.record(&worker.0, "task.own_session", &task.id.0, "kept", None)
+            .await;
+        self.live(Live::Task(task.clone()));
+        self.live(Live::Session(sess));
+        self.publish_worker(worker).await;
+        send(
+            tx,
+            BrokerMsg::OwnSessionTask {
+                session: session.clone(),
+                task: task.id,
+            },
+        )
+        .await;
+        self.flush_queue(worker, &session).await;
+    }
+
+    async fn pushed(&self, session: &SessionId, head: &str, summary: &str) {
+        let task = {
+            let st = self.state();
+            let tid = st.sessions.get(session).and_then(|s| s.info.task.clone());
+            tid.and_then(|t| st.tasks.get(&t).cloned())
+        };
+        let Some(task) = task else { return };
+        match self.0.forge.open_pull_request(&task, head, summary).await {
+            Ok(pr) => {
+                let t = {
+                    let mut st = self.state();
+                    st.tasks.get_mut(&task.id).map(|t| {
+                        t.pull_request = Some(pr.clone());
+                        t.status = TaskStatus::Ready;
+                        t.clone()
+                    })
+                };
+                self.record("broker", "pull_request.open", &task.id.0, "kept", None)
+                    .await;
+                self.publish(None, t).await;
+            }
+            Err(e) => tracing::error!("opening the pull request for {}: {e}", task.id),
+        }
+    }
+
+    async fn session_ended(&self, worker: &WorkerId, session: &SessionId, outcome: Outcome) {
+        let (s, t) = {
+            let mut st = self.state();
+            let s = set_session_state(&mut st, session, SessionState::Ended);
+            if let Some(x) = st.sessions.get_mut(session) {
+                x.conn = None;
+                x.info.controlled = false;
+            }
+            let tid = st.sessions.get(session).and_then(|s| s.info.task.clone());
+            let t = tid.and_then(|tid| {
+                let task = st.tasks.get(&tid)?;
+                let status = match outcome {
+                    Outcome::Failed => TaskStatus::Failed,
+                    Outcome::Stopped => TaskStatus::Stopped,
+                    Outcome::Done if task.pull_request.is_some() => TaskStatus::Ready,
+                    Outcome::Done => TaskStatus::Failed,
+                };
+                set_task_status(&mut st, &tid, status)
+            });
+            (s, t)
+        };
+        self.record(&worker.0, "session.end", &session.0, "kept", None)
+            .await;
+        self.publish(s, t).await;
+        self.publish_worker(worker).await;
+        self.start_queued().await;
+    }
+
+    async fn new_secret(&self, task: &TaskId) -> String {
+        let secret = random_hex(32);
+        {
+            let mut st = self.state();
+            st.secrets.insert(secret.clone(), task.clone());
+            st.task_secret.insert(task.clone(), secret.clone());
+        }
+        let rec = crate::state::SecretRec {
+            secret: secret.clone(),
+            task: task.clone(),
+        };
+        self.save(db::SECRET, &secret, &rec).await;
+        secret
+    }
+
+    /// Create a queued task (from an approved plan) with its Git proxy secret.
+    pub(crate) async fn add_task(&self, mut task: Task) -> Task {
+        {
+            let st = self.state();
+            task.id = fresh_task_id(&st);
+        }
+        task.branch = task.id.branch();
+        self.state().tasks.insert(task.id.clone(), task.clone());
+        self.new_secret(&task.id).await;
+        self.save(db::TASK, &task.id.0, &task).await;
+        self.live(Live::Task(task.clone()));
+        task
+    }
+
+    /// Start every queued task whose worker is connected and whose paths are free.
+    pub(crate) async fn start_queued(&self) {
+        let port = self.port();
+        let starts = {
+            let mut st = self.state();
+            let queued: Vec<TaskId> = st
+                .tasks
+                .values()
+                .filter(|t| t.status == TaskStatus::Queued)
+                .map(|t| t.id.clone())
+                .collect();
+            let mut starts = Vec::new();
+            for tid in queued {
+                let Some(task) = st.tasks.get(&tid).cloned() else {
+                    continue;
+                };
+                let Some(worker) = task.worker.clone() else {
+                    continue;
+                };
+                let Some(conn) = st.conns.get(&worker).map(|c| (c.id, c.tx.clone())) else {
+                    continue;
+                };
+                let busy = st.running_paths(&tid);
+                if task
+                    .owned_paths
+                    .iter()
+                    .any(|p| busy.iter().any(|b| overlaps(p, b)))
+                {
+                    continue;
+                }
+                let sid = loop {
+                    let id = SessionId(new_id("s"));
+                    if !st.sessions.contains_key(&id) {
+                        break id;
+                    }
+                };
+                let info = Session {
+                    id: sid.clone(),
+                    task: Some(tid.clone()),
+                    worker: worker.clone(),
+                    parent: None,
+                    communicator: false,
+                    state: SessionState::Starting,
+                    controlled: false,
+                    started_ms: now_ms(),
+                };
+                st.sessions
+                    .insert(sid.clone(), St::new_sess(info.clone(), Some(conn.0)));
+                let t = set_task_status(&mut st, &tid, TaskStatus::Working);
+                let context = st
+                    .workers
+                    .get(&worker)
+                    .and_then(|w| w.worker.context.clone());
+                let secret = st.task_secret.get(&tid).cloned().unwrap_or_default();
+                let prompt = match context {
+                    Some(c) if !c.is_empty() => format!("{c}\n\n{}", task.goal),
+                    _ => task.goal.clone(),
+                };
+                let start = BrokerMsg::StartSession(StartSession {
+                    session: sid,
+                    task: tid,
+                    parent: None,
+                    title: task.title.clone(),
+                    prompt,
+                    git_url: format!("http://127.0.0.1:{port}/git/{secret}/repo.git"),
+                    base: "main".into(),
+                    owned_paths: task.owned_paths.clone(),
+                });
+                starts.push((worker, info, t, conn.1, start));
+            }
+            starts
+        };
+        for (worker, info, t, tx, start) in starts {
+            self.record("broker", "session.start", &info.id.0, "kept", None)
+                .await;
+            self.publish(Some(info), t).await;
+            self.publish_worker(&worker).await;
+            send(Some(tx), start).await;
+        }
+    }
+
+    /// A peer call from a session (R-13): the broker sets the caller, checks the policy, audits
+    /// one line with the rule, then relays.
+    async fn peer_say(&self, worker: &WorkerId, session: &SessionId, to: &str, text: &str) {
+        let (from, target) = {
+            let st = self.state();
+            (st.caller_name(worker, session), st.resolve(to))
+        };
+        let decision = policy::peer();
+        let Some((target, display)) = target else {
+            self.record(&from, "peer.say", to, "kept", Some("peer.unknown-target"))
+                .await;
+            return;
+        };
+        self.record(
+            &from,
+            "peer.say",
+            &display,
+            "passes through",
+            Some(decision.rule),
+        )
+        .await;
+        if decision.allow {
+            self.deliver(&from, target, &display, text).await;
+        }
+    }
+
+    /// Record a message and send it, or queue it while the target is away (F-4).
+    pub(crate) async fn deliver(
+        &self,
+        from: &str,
+        target: Target,
+        display: &str,
+        text: &str,
+    ) -> Message {
+        let mut msg = Message {
+            id: MessageId(new_id("m")),
+            from: from.into(),
+            to: display.into(),
+            text: text.into(),
+            queued: false,
+            at_ms: now_ms(),
+        };
+        let (worker, session) = match &target {
+            Target::Communicator => {
+                self.state().add_message(msg.clone());
+                self.save_message(&msg).await;
+                self.live(Live::Message(msg.clone()));
+                self.0
+                    .communicator
+                    .hear(self.clone(), from.into(), text.into());
+                return msg;
+            }
+            Target::Session(s) => {
+                let w = self.state().sessions.get(s).map(|x| x.info.worker.clone());
+                (w, Some(s.clone()))
+            }
+            Target::Worker(w) => (Some(w.clone()), self.state().live_session_of(w)),
+        };
+        let tx = session.as_ref().and_then(|s| self.state().session_tx(s));
+        let sent = match (&session, tx) {
+            (Some(s), Some(tx)) => {
+                send(
+                    Some(tx),
+                    BrokerMsg::Deliver {
+                        session: s.clone(),
+                        from: from.into(),
+                        text: text.into(),
+                    },
+                )
+                .await
+            }
+            _ => false,
+        };
+        if !sent && let Some(worker) = worker {
+            msg.queued = true;
+            let q = Queued {
+                message: msg.id.clone(),
+                worker,
+                session: match target {
+                    Target::Session(s) => Some(s),
+                    _ => None,
+                },
+                from: from.into(),
+                text: text.into(),
+            };
+            self.save(db::QUEUED, &q.message.0, &q).await;
+            self.state().queue.push(q);
+        }
+        self.state().add_message(msg.clone());
+        self.save_message(&msg).await;
+        self.live(Live::Message(msg.clone()));
+        msg
+    }
+
+    /// Deliver messages queued for this session, or for its worker, now that it is bound.
+    async fn flush_queue(&self, worker: &WorkerId, session: &SessionId) {
+        let (due, tx) = {
+            let mut st = self.state();
+            let (due, keep): (Vec<Queued>, Vec<Queued>) =
+                std::mem::take(&mut st.queue).into_iter().partition(|q| {
+                    &q.worker == worker && q.session.as_ref().is_none_or(|s| s == session)
+                });
+            st.queue = keep;
+            (due, st.session_tx(session))
+        };
+        for q in due {
+            let ok = send(
+                tx.clone(),
+                BrokerMsg::Deliver {
+                    session: session.clone(),
+                    from: q.from.clone(),
+                    text: q.text.clone(),
+                },
+            )
+            .await;
+            if !ok {
+                self.state().queue.push(q);
+                continue;
+            }
+            self.unsave(db::QUEUED, &q.message.0).await;
+            let msg = {
+                let mut st = self.state();
+                st.messages.iter_mut().find(|m| m.id == q.message).map(|m| {
+                    m.queued = false;
+                    m.clone()
+                })
+            };
+            if let Some(m) = msg {
+                self.save_message(&m).await;
+                self.live(Live::Message(m));
+            }
+            self.record(
+                &q.from,
+                "message.deliver",
+                &session.0,
+                "passes through",
+                None,
+            )
+            .await;
+        }
+    }
+}
+
+pub(crate) fn fresh_task_id(st: &St) -> TaskId {
+    loop {
+        let id = TaskId(new_id("t"));
+        if !st.tasks.contains_key(&id) {
+            return id;
+        }
+    }
+}
+
+pub(crate) fn set_session_state(
+    st: &mut St,
+    s: &SessionId,
+    state: SessionState,
+) -> Option<Session> {
+    let x = st.sessions.get_mut(s)?;
+    x.info.state = state;
+    Some(x.info.clone())
+}
+
+pub(crate) fn set_task_status(st: &mut St, t: &TaskId, status: TaskStatus) -> Option<Task> {
+    let x = st.tasks.get_mut(t)?;
+    x.status = status;
+    Some(x.clone())
+}
+
+/// WS `/api/sessions/{id}/screen`: pty bytes out; bytes in only while the session is controlled
+/// and the caller is the person (F-9).
+pub(crate) async fn screen_ws(
+    State(b): State<Broker>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !b.own_origin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let session = SessionId(id);
+    let Some(rx) = b
+        .state()
+        .sessions
+        .get(&session)
+        .map(|s| s.screen.subscribe())
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    ws.max_message_size(MAX_FRAME)
+        .max_frame_size(MAX_FRAME)
+        .on_upgrade(move |socket| async move { b.run_screen(socket, session, caller, rx).await })
+}
+
+impl Broker {
+    async fn run_screen(
+        self,
+        mut ws: WebSocket,
+        session: SessionId,
+        caller: Caller,
+        mut rx: tokio::sync::broadcast::Receiver<Vec<u8>>,
+    ) {
+        let tx = self.state().session_tx(&session);
+        send(
+            tx,
+            BrokerMsg::Snapshot {
+                session: session.clone(),
+            },
+        )
+        .await;
+        loop {
+            tokio::select! {
+                out = rx.recv() => match out {
+                    Ok(bytes) => {
+                        if ws.send(WsMsg::Binary(bytes.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    // Too slow: ask for a fresh snapshot instead of drawing a broken screen.
+                    Err(RecvError::Lagged(_)) => {
+                        let tx = self.state().session_tx(&session);
+                        send(tx, BrokerMsg::Snapshot { session: session.clone() }).await;
+                    }
+                    Err(RecvError::Closed) => break,
+                },
+                inp = ws.recv() => match inp {
+                    Some(Ok(WsMsg::Binary(data))) => self.screen_input(&session, caller, &data).await,
+                    Some(Ok(WsMsg::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(_)) => {}
+                },
+            }
+        }
+    }
+
+    async fn screen_input(&self, session: &SessionId, caller: Caller, data: &[u8]) {
+        let tx = {
+            let st = self.state();
+            let controlled = st.sessions.get(session).is_some_and(|s| s.info.controlled);
+            if !controlled || !policy::api(caller, Action::Control).allow {
+                None
+            } else {
+                st.session_tx(session)
+            }
+        };
+        let Some(tx) = tx else { return };
+        for chunk in data.chunks(MAX_SCREEN_CHUNK) {
+            let msg = BrokerMsg::Input {
+                session: session.clone(),
+                data: B64.encode(chunk),
+            };
+            if tx.send(msg).await.is_err() {
+                return;
+            }
+        }
+    }
+}

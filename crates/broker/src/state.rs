@@ -1,0 +1,285 @@
+//! In-memory state behind one std mutex. Never held across an await: callers mutate, collect
+//! what to send or save, drop the guard, then do the I/O.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+
+use muster_proto::api::{
+    Approval, Message, Pairing, Plan, Session, SessionState, Snapshot, Step, Task, TaskStatus,
+    Worker, WorkerState,
+};
+use muster_proto::worker::BrokerMsg;
+use muster_proto::{ApprovalId, MessageId, PlanId, SessionId, TaskId, WorkerId};
+use serde::{Deserialize, Serialize};
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+use crate::db::{self, Db};
+
+/// Steps kept per session (F-9: memory only).
+pub const STEPS_KEPT: usize = 500;
+/// Chat lines kept in memory for the snapshot.
+const MESSAGES_KEPT: usize = 200;
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct WorkerRec {
+    pub worker: Worker,
+    /// ed25519 public key, base64.
+    pub public_key: String,
+}
+
+/// A live worker connection. Dropping `tx` ends the connection's writer.
+pub struct Conn {
+    pub id: u64,
+    pub tx: mpsc::Sender<BrokerMsg>,
+}
+
+/// A worker that proved its key but is not trusted yet.
+pub struct Pending {
+    pub pairing: Pairing,
+    pub rec: WorkerRec,
+    /// Some(worker) on confirm, None on reject.
+    pub reply: oneshot::Sender<Option<WorkerId>>,
+}
+
+pub struct Sess {
+    pub info: Session,
+    /// The connection this session is bound to (T-06). None after a disconnect until re-bound.
+    pub conn: Option<u64>,
+    pub steps: VecDeque<Step>,
+    pub screen: broadcast::Sender<Vec<u8>>,
+}
+
+/// A message waiting for its target to come back (F-4.3).
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Queued {
+    pub message: MessageId,
+    pub worker: WorkerId,
+    /// None: for whichever session runs on the worker next.
+    pub session: Option<SessionId>,
+    pub from: String,
+    pub text: String,
+}
+
+#[derive(Default)]
+pub struct State {
+    pub workers: BTreeMap<WorkerId, WorkerRec>,
+    pub conns: HashMap<WorkerId, Conn>,
+    pub pairings: BTreeMap<String, Pending>,
+    pub tasks: BTreeMap<TaskId, Task>,
+    /// Git proxy secret -> task (ADR-019).
+    pub secrets: HashMap<String, TaskId>,
+    pub task_secret: HashMap<TaskId, String>,
+    pub sessions: BTreeMap<SessionId, Sess>,
+    pub approvals: BTreeMap<ApprovalId, Approval>,
+    pub plans: BTreeMap<PlanId, Plan>,
+    pub messages: VecDeque<Message>,
+    pub queue: Vec<Queued>,
+    /// Browser cookie -> user.
+    pub users: HashMap<String, String>,
+    next_conn: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct SecretRec {
+    pub secret: String,
+    pub task: TaskId,
+}
+
+/// Who a message goes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Worker(WorkerId),
+    Session(SessionId),
+    Communicator,
+}
+
+impl State {
+    pub async fn load(db: &Db) -> Result<Self, sqlx::Error> {
+        let mut s = State::default();
+        for mut rec in db.all::<WorkerRec>(db::WORKER).await? {
+            rec.worker.state = WorkerState::Offline;
+            s.workers.insert(rec.worker.id.clone(), rec);
+        }
+        for mut t in db.all::<Task>(db::TASK).await? {
+            // Nothing runs right after a restart: running work waits for its worker.
+            if matches!(t.status, TaskStatus::Working | TaskStatus::NeedsYou) {
+                t.status = TaskStatus::Paused;
+            }
+            s.tasks.insert(t.id.clone(), t);
+        }
+        for rec in db.all::<SecretRec>(db::SECRET).await? {
+            s.task_secret.insert(rec.task.clone(), rec.secret.clone());
+            s.secrets.insert(rec.secret, rec.task);
+        }
+        for p in db.all::<Plan>(db::PLAN).await? {
+            s.plans.insert(p.id.clone(), p);
+        }
+        for a in db.all::<Approval>(db::APPROVAL).await? {
+            s.approvals.insert(a.id.clone(), a);
+        }
+        for m in db.all::<Message>(db::MESSAGE).await? {
+            s.add_message(m);
+        }
+        s.queue = db.all(db::QUEUED).await?;
+        Ok(s)
+    }
+
+    pub fn next_conn_id(&mut self) -> u64 {
+        self.next_conn += 1;
+        self.next_conn
+    }
+
+    pub fn add_message(&mut self, m: Message) {
+        self.messages.push_back(m);
+        if self.messages.len() > MESSAGES_KEPT {
+            self.messages.pop_front();
+        }
+    }
+
+    pub fn worker_by_key(&self, public_key: &str) -> Option<WorkerId> {
+        self.workers
+            .values()
+            .find(|w| w.public_key == public_key)
+            .map(|w| w.worker.id.clone())
+    }
+
+    /// Is this session bound to this exact connection of this worker (T-06)?
+    pub fn bound(&self, session: &SessionId, worker: &WorkerId, conn: u64) -> bool {
+        self.sessions.get(session).is_some_and(|s| {
+            &s.info.worker == worker && s.conn == Some(conn) && s.info.state != SessionState::Ended
+        })
+    }
+
+    /// The sender for a session's current connection, if it is bound to a live one.
+    pub fn session_tx(&self, session: &SessionId) -> Option<mpsc::Sender<BrokerMsg>> {
+        let s = self.sessions.get(session)?;
+        let conn = self.conns.get(&s.info.worker)?;
+        (s.conn == Some(conn.id) && s.info.state != SessionState::Ended).then(|| conn.tx.clone())
+    }
+
+    /// The newest running session of a worker on its live connection.
+    pub fn live_session_of(&self, worker: &WorkerId) -> Option<SessionId> {
+        self.sessions
+            .values()
+            .filter(|s| &s.info.worker == worker && !s.info.communicator)
+            .filter(|s| self.session_tx(&s.info.id).is_some())
+            .max_by_key(|s| s.info.started_ms)
+            .map(|s| s.info.id.clone())
+    }
+
+    /// Resolve `@name` or a peer `to`: communicator, worker id or name, session id, task id.
+    pub fn resolve(&self, name: &str) -> Option<(Target, String)> {
+        if name == "communicator" {
+            return Some((Target::Communicator, "communicator".into()));
+        }
+        if let Some(w) = self
+            .workers
+            .values()
+            .find(|w| w.worker.id.0 == name || w.worker.name == name)
+        {
+            return Some((Target::Worker(w.worker.id.clone()), w.worker.name.clone()));
+        }
+        let sid = SessionId(name.into());
+        if self.sessions.contains_key(&sid) {
+            return Some((Target::Session(sid), name.into()));
+        }
+        let tid = TaskId(name.into());
+        if self.tasks.contains_key(&tid) {
+            return self
+                .sessions
+                .values()
+                .filter(|s| s.info.task.as_ref() == Some(&tid))
+                .max_by_key(|s| s.info.started_ms)
+                .map(|s| (Target::Session(s.info.id.clone()), name.into()));
+        }
+        None
+    }
+
+    /// The display name of a session's caller, for example `office-pc/s-1a2b3c`.
+    pub fn caller_name(&self, worker: &WorkerId, session: &SessionId) -> String {
+        let w = self
+            .workers
+            .get(worker)
+            .map(|w| w.worker.name.clone())
+            .unwrap_or_else(|| worker.0.clone());
+        let task = self.sessions.get(session).and_then(|s| s.info.task.clone());
+        match task {
+            Some(t) => format!("{w}/{t}"),
+            None => format!("{w}/{session}"),
+        }
+    }
+
+    /// Recompute Working/Ready for a connected worker. Returns the worker if it changed.
+    pub fn refresh_worker(&mut self, worker: &WorkerId) -> Option<Worker> {
+        let connected = self.conns.contains_key(worker);
+        let busy = self.sessions.values().any(|s| {
+            &s.info.worker == worker && s.conn.is_some() && s.info.state != SessionState::Ended
+        });
+        let rec = self.workers.get_mut(worker)?;
+        let state = match (connected, busy) {
+            (false, _) => WorkerState::Offline,
+            (true, true) => WorkerState::Working,
+            (true, false) => WorkerState::Ready,
+        };
+        (rec.worker.state != state).then(|| {
+            rec.worker.state = state;
+            rec.worker.clone()
+        })
+    }
+
+    pub fn running_paths(&self, except: &TaskId) -> Vec<&str> {
+        self.tasks
+            .values()
+            .filter(|t| &t.id != except)
+            .filter(|t| {
+                matches!(
+                    t.status,
+                    TaskStatus::Working | TaskStatus::NeedsYou | TaskStatus::Paused
+                )
+            })
+            .flat_map(|t| t.owned_paths.iter().map(String::as_str))
+            .collect()
+    }
+
+    pub fn snapshot(&self, repository: Option<String>) -> Snapshot {
+        Snapshot {
+            repository,
+            workers: self.workers.values().map(|w| w.worker.clone()).collect(),
+            pairings: self.pairings.values().map(|p| p.pairing.clone()).collect(),
+            tasks: self.tasks.values().cloned().collect(),
+            sessions: self.sessions.values().map(|s| s.info.clone()).collect(),
+            approvals: self.approvals.values().cloned().collect(),
+            plans: self.plans.values().cloned().collect(),
+            messages: self.messages.iter().cloned().collect(),
+        }
+    }
+
+    pub fn new_sess(info: Session, conn: Option<u64>) -> Sess {
+        Sess {
+            info,
+            conn,
+            steps: VecDeque::new(),
+            screen: broadcast::channel(256).0,
+        }
+    }
+}
+
+/// Two owned paths overlap when one is the other or contains it.
+pub fn overlaps(a: &str, b: &str) -> bool {
+    let a = a.trim_end_matches('/');
+    let b = b.trim_end_matches('/');
+    let inside = |x: &str, y: &str| x == y || (x.starts_with(y) && x[y.len()..].starts_with('/'));
+    a.is_empty() || b.is_empty() || inside(a, b) || inside(b, a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::overlaps;
+
+    #[test]
+    fn path_overlap() {
+        assert!(overlaps("src", "src/a.rs"));
+        assert!(overlaps("src/", "src"));
+        assert!(!overlaps("src", "srcx"));
+        assert!(!overlaps("web/a", "web/b"));
+    }
+}

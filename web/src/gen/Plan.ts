@@ -3,4 +3,4 @@ import type { PlanId } from "./PlanId";
 import type { PlanState } from "./PlanState";
 import type { PlanTask } from "./PlanTask";
 
-export type Plan = { id: PlanId, summary: string, tasks: Array<PlanTask>, state: PlanState, };
+export type Plan = { id: PlanId, summary: string, tasks: Array<PlanTask>, state: PlanState, created_ms: number, };

@@ -1,0 +1,338 @@
+//! The browser API: policy (T-04), CSRF header, Origin checks, approvals, messages, screens.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use muster_proto::api::{Approval, ApprovalState, Message, PlanTask};
+use muster_proto::worker::{BrokerMsg, WorkerMsg};
+use muster_proto::{ApprovalId, SessionId};
+use tokio_tungstenite::tungstenite::Message as Ws;
+
+#[tokio::test]
+async fn communicator_gets_403_on_decisions() {
+    let tb = common::start().await;
+    let mut a = tb.pair("alpha").await;
+    let s = tb.start_session(&mut a, "a").await;
+    let plan = tb
+        .broker
+        .propose_plan(
+            "p",
+            vec![PlanTask {
+                title: "t".into(),
+                goal: "g".into(),
+                worker: a.id.clone(),
+                reason: "r".into(),
+                owned_paths: vec!["z".into()],
+            }],
+        )
+        .await
+        .unwrap();
+    let settings = r#"{"role":null,"context":null,"agent_login":"own"}"#;
+    let task = tb.snapshot().await.tasks[0].id.clone();
+    let denied = [
+        ("POST", format!("/api/plans/{}/approve", plan.id), ""),
+        ("POST", format!("/api/plans/{}/reject", plan.id), ""),
+        (
+            "POST",
+            "/api/approvals/ap-1".to_string(),
+            r#"{"allow":true}"#,
+        ),
+        (
+            "POST",
+            "/api/approvals/ap-1".to_string(),
+            r#"{"allow":false}"#,
+        ),
+        (
+            "POST",
+            format!("/api/sessions/{s}/control"),
+            r#"{"take":true}"#,
+        ),
+        ("PUT", format!("/api/workers/{}/settings", a.id), settings),
+        ("POST", "/api/pairings/p-1/confirm".to_string(), ""),
+        ("POST", format!("/api/tasks/{task}/merge"), ""),
+    ];
+    for (method, path, body) in &denied {
+        let (code, _) = tb.communicator(method, path, body).await;
+        assert_eq!(code, 403, "{method} {path}");
+    }
+    let audited = tb.audit().await;
+    let denials: Vec<_> = audited
+        .iter()
+        .filter(|e| e.action == "api.denied")
+        .collect();
+    assert_eq!(denials.len(), denied.len());
+    assert!(denials.iter().all(
+        |e| e.actor == "communicator" && e.rule.as_deref() == Some("communicator.no-decisions")
+    ));
+
+    // It can still read and talk.
+    assert_eq!(tb.communicator("GET", "/api/snapshot", "").await.0, 200);
+    // The plan is untouched.
+    let snap = tb.snapshot().await;
+    assert_eq!(
+        snap.plans.iter().find(|p| p.id == plan.id).unwrap().state,
+        muster_proto::api::PlanState::Proposed
+    );
+}
+
+#[tokio::test]
+async fn non_get_needs_the_x_muster_header_and_api_needs_sign_in() {
+    let tb = common::start().await;
+    let cookie = tb.cookie.clone();
+    let (code, _, _) = tb
+        .http(
+            "POST",
+            "/api/say",
+            &[("cookie", &cookie)],
+            r#"{"text":"hi"}"#,
+        )
+        .await;
+    assert_eq!(code, 403);
+    let (code, _, _) = tb.http("GET", "/api/snapshot", &[], "").await;
+    assert_eq!(code, 401);
+    let (code, _, body) = tb.http("GET", "/api/me", &[], "").await;
+    assert_eq!(code, 200);
+    assert!(body.contains(r#""signed_in":false"#));
+    let (code, _, body) = tb.http("GET", "/api/me", &[("cookie", &cookie)], "").await;
+    assert_eq!(code, 200);
+    assert!(body.contains(r#""signed_in":true"#));
+}
+
+#[tokio::test]
+async fn websocket_upgrades_check_origin() {
+    let tb = common::start().await;
+    let mut a = tb.pair("alpha").await;
+    let s = tb.start_session(&mut a, "a").await;
+    let path = format!("/api/sessions/{s}/screen");
+    assert!(
+        common::browser_ws(&tb, &path, "http://evil.example")
+            .await
+            .is_err()
+    );
+    assert!(
+        common::browser_ws(&tb, &path, &common::own_origin(&tb))
+            .await
+            .is_ok()
+    );
+    // A browser page from elsewhere cannot open the worker socket either.
+    assert!(
+        common::browser_ws(&tb, "/worker", "http://evil.example")
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn screen_is_relayed_and_input_needs_control() {
+    let tb = common::start().await;
+    let mut a = tb.pair("alpha").await;
+    let s = tb.start_session(&mut a, "a").await;
+    let mut view = common::browser_ws(
+        &tb,
+        &format!("/api/sessions/{s}/screen"),
+        &common::own_origin(&tb),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(a.next().await, BrokerMsg::Snapshot { session } if session == s));
+
+    a.send(&WorkerMsg::Screen {
+        session: s.clone(),
+        data: "aGVsbG8=".into(),
+    })
+    .await;
+    match tokio::time::timeout(common::WAIT, view.next())
+        .await
+        .unwrap()
+    {
+        Some(Ok(Ws::Binary(b))) => assert_eq!(&b[..], b"hello"),
+        other => panic!("{other:?}"),
+    }
+
+    // Not controlled: typing goes nowhere.
+    view.send(Ws::Binary(b"ls\n".to_vec().into()))
+        .await
+        .unwrap();
+    assert!(a.try_next(Duration::from_millis(200)).await.is_none());
+
+    let (code, _) = tb
+        .person(
+            "POST",
+            &format!("/api/sessions/{s}/control"),
+            r#"{"take":true}"#,
+        )
+        .await;
+    assert_eq!(code, 200);
+    view.send(Ws::Binary(b"ls\n".to_vec().into()))
+        .await
+        .unwrap();
+    match a.next().await {
+        BrokerMsg::Input { session, data } => {
+            assert_eq!(session, s);
+            assert_eq!(data, "bHMK");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(tb.audited("session.control.take", &s.0).await, 1);
+}
+
+async fn ask(tb: &common::TestBroker, a: &mut common::FakeWorker, s: &SessionId) -> ApprovalId {
+    let id = ApprovalId("ap-1".into());
+    a.send(&WorkerMsg::PermissionAsk {
+        session: s.clone(),
+        approval: id.clone(),
+        tool: "Bash".into(),
+        summary: "npm install".into(),
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(tb.snapshot().await.approvals[0].state, ApprovalState::Open);
+    id
+}
+
+#[tokio::test]
+async fn website_decision_after_the_tab_answered_is_409() {
+    let tb = common::start().await;
+    let mut a = tb.pair("alpha").await;
+    let s = tb.start_session(&mut a, "a").await;
+    let id = ask(&tb, &mut a, &s).await;
+    a.send(&WorkerMsg::PermissionAnsweredInTab {
+        session: s.clone(),
+        approval: id.clone(),
+        allowed: false,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (code, _) = tb
+        .person("POST", &format!("/api/approvals/{id}"), r#"{"allow":true}"#)
+        .await;
+    assert_eq!(code, 409);
+    let a0 = &tb.snapshot().await.approvals[0];
+    assert_eq!(a0.state, ApprovalState::Denied);
+    assert_eq!(a0.decided_in.as_deref(), Some("tab"));
+    assert_eq!(tb.audited("approval.late_answer", &id.0).await, 1);
+}
+
+#[tokio::test]
+async fn tab_answer_after_the_website_decided_is_ignored() {
+    let tb = common::start().await;
+    let mut a = tb.pair("alpha").await;
+    let s = tb.start_session(&mut a, "a").await;
+    let id = ask(&tb, &mut a, &s).await;
+    let (code, body) = tb
+        .person("POST", &format!("/api/approvals/{id}"), r#"{"allow":true}"#)
+        .await;
+    assert_eq!(code, 200);
+    assert_eq!(
+        serde_json::from_str::<Approval>(&body).unwrap().state,
+        ApprovalState::Approved
+    );
+    assert!(matches!(
+        a.next().await,
+        BrokerMsg::Decide { allow: true, .. }
+    ));
+    a.send(&WorkerMsg::PermissionAnsweredInTab {
+        session: s.clone(),
+        approval: id.clone(),
+        allowed: false,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let a0 = &tb.snapshot().await.approvals[0];
+    assert_eq!(a0.state, ApprovalState::Approved);
+    assert_eq!(a0.decided_in.as_deref(), Some("website"));
+    assert_eq!(tb.audited("approval.late_answer", &id.0).await, 1);
+}
+
+#[tokio::test]
+async fn message_to_an_offline_worker_is_queued_until_it_returns() {
+    let tb = common::start().await;
+    let mut a = tb.pair("alpha").await;
+    let s = tb.start_session(&mut a, "a").await;
+    let key = a.key.clone();
+    let id = a.id.clone();
+    drop(a);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let (code, body) = tb
+        .person("POST", "/api/say", r#"{"text":"@alpha are you there?"}"#)
+        .await;
+    assert_eq!(code, 200);
+    let msg: Message = serde_json::from_str(&body).unwrap();
+    assert!(msg.queued);
+    assert_eq!(msg.from, "You");
+    assert_eq!(msg.to, "alpha");
+
+    let mut a = common::FakeWorker::connect(tb.port, key, "alpha").await;
+    assert!(matches!(a.handshake().await, BrokerMsg::Welcome { .. }));
+    a.id = id;
+    a.send(&WorkerMsg::SessionStarted { session: s.clone() })
+        .await;
+    match a.next().await {
+        BrokerMsg::Deliver {
+            session,
+            from,
+            text,
+        } => {
+            assert_eq!(session, s);
+            assert_eq!(from, "You");
+            assert_eq!(text, "are you there?");
+        }
+        other => panic!("{other:?}"),
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!tb.snapshot().await.messages.iter().any(|m| m.queued));
+}
+
+#[tokio::test]
+async fn peer_say_is_relayed_and_audited_with_the_rule() {
+    let tb = common::start().await;
+    let mut a = tb.pair("alpha").await;
+    let mut b = tb.pair("beta").await;
+    let sa = tb.start_session(&mut a, "a").await;
+    let sb = tb.start_session(&mut b, "b").await;
+    a.send(&WorkerMsg::Say {
+        session: sa,
+        to: sb.0.clone(),
+        text: "please review".into(),
+    })
+    .await;
+    assert!(matches!(b.next().await, BrokerMsg::Deliver { text, .. } if text == "please review"));
+    let audit = tb.audit().await;
+    let line = audit.iter().find(|e| e.action == "peer.say").unwrap();
+    assert!(line.actor.starts_with("alpha/"));
+    assert_eq!(line.rule.as_deref(), Some("peer.own-workers-open"));
+    assert_eq!(line.route, "passes through");
+}
+
+#[tokio::test]
+async fn chat_without_at_goes_to_the_communicator() {
+    let tb = common::start().await;
+    let (code, _) = tb.person("POST", "/api/say", r#"{"text":"hello"}"#).await;
+    assert_eq!(code, 200);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let snap = tb.snapshot().await;
+    assert!(
+        snap.messages
+            .iter()
+            .any(|m| m.from == "communicator" && m.text == "The communicator is not running yet")
+    );
+}
+
+#[tokio::test]
+async fn spa_fallback_git_seam_and_unknown_api() {
+    let tb = common::start().await;
+    let (code, head, _) = tb.http("GET", "/tasks/t-1", &[], "").await;
+    assert_eq!(code, 200);
+    assert!(head.to_ascii_lowercase().contains("text/html"));
+    let (code, _, _) = tb.http("GET", "/git/abc/repo.git/info/refs", &[], "").await;
+    assert_eq!(code, 501);
+    let cookie = tb.cookie.clone();
+    let (code, _, _) = tb
+        .http("GET", "/api/nope", &[("cookie", &cookie)], "")
+        .await;
+    assert_eq!(code, 404);
+}
