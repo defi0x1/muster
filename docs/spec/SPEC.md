@@ -39,6 +39,7 @@
 | Who hosts the broker: a service, or each person's own server | Open | Team question. |
 | Storage is per project or global, and the retention rule | Open | Team question. The prototype offers 30, 90 days or forever. |
 | The communicator is called communicator | Decided | The user chose this name. Never orchestrator. |
+| Backend and web UI live in one repository; the web UI is one TypeScript SPA (Vite + React) | Decided | The owner chose this on 2026-11-27. See ADR-012. |
 | GitHub only, so the word is pull request | Open | The team said merge request. |
 
 ## System parts
@@ -201,7 +202,7 @@ Use = take it as is. Wrap = use it behind a thin layer of ours. Build = write ou
 | Certificate authority | rcgen 0.14 + x509-parser 0.18 | Build | No Rust step-ca. One-time token, CSR, short-lived certificates, per-worker revocation. |
 | Passkeys | webauthn-rs 0.6 | Use |  |
 | Web server, API | axum 0.8, tower, hyper 1 | Use |  |
-| Admin UI | htmx + askama; TypeScript SPA + xterm.js for the live terminal | Use | Avoid Leptos, Dioxus and Yew for v1. |
+| Web UI | One TypeScript SPA: Vite + React, TanStack Router and Query, xterm.js for the terminal, React Flow for the mesh graph | Use | Replaces htmx + askama (ADR-012). Types generated from proto with ts-rs. Live updates over SSE, terminal over WebSocket. Built files are embedded in broker-web. Avoid Leptos, Dioxus and Yew for v1. |
 | GitHub | octocrab 0.54 behind our own forge trait | Wrap | Add a rate budget, a token cache and merge-queue calls. 1-hour tokens, up to 500 repos each. |
 | Git on the machine | system git CLI + gix 0.91 for reads | Wrap | Treat gix push and sparse checkout as unproven until the spike. |
 | Large files | object_store 0.14, fastcdc 5, blake3 | Wrap | Chunking and storage exist. The manifest, pointer files and garbage collection do not. |
@@ -246,7 +247,7 @@ Cargo.toml                workspace, shared dependency versions
 crates/
   proto/                wire types, IDs, errors. No I/O.
   broker-core/          scheduler, task states, worker registry, policy. Pure logic.
-  broker-web/           axum: API, live updates, passkeys, admin pages
+  broker-web/           axum: JSON API, SSE, WebSocket, passkeys; serves the embedded SPA
   broker-vault/         vault and leases
   policy-gate/          Cedar plus approvals
   audit/                log, checkpoints, audit-verify
@@ -260,7 +261,7 @@ crates/
   agent-sandbox/        per-OS sandbox
   worker-daemon/  worker-tray/  worker-cli/  svc-install/  updater/
   simtest/  fake-forge/  telemetry/  xtask/
-web/                    TypeScript SPA built into broker-web
+web/                    TypeScript SPA (Vite + React, pnpm), built into broker-web
 ```
 - Rule: proto, broker-core, worker-core, cas and manifest never touch the network or the clock directly. Traits are injected so simtest can run them.
 - Rule: only forge-github and git-proxy hold GitHub credentials. Workers never depend on them.
@@ -290,4 +291,5 @@ web/                    TypeScript SPA built into broker-web
 ## Changelog
 | Date | Change |
 |---|---|
+| 2026-11-27 | Web UI is one TypeScript SPA (Vite + React) in web/ of the same repository, replacing htmx + askama. broker-web serves JSON, SSE and WebSocket and embeds the built SPA. See ADR-012. |
 | 2026-11-26 | Home is the workbench: the mesh graph and the task list on the left, and a side panel on the right that shows the communicator chat, or the selected task (conversation, changes, files, details), Git history or all files. Tasks is no longer a tab. No separate Communicator tab: the chat is on Home, with the mesh graph above it and the ask bar docked at the bottom. Added a Live tab: a seeded mesh with four workers (code, review, plan, test) that keeps moving. Communicator is now a Claude or Codex session hosted by the broker. Home shows a live graph of you, the communicator, the broker, the machines with their sessions, GitHub and storage. Added the Connect step, the vault, leases, labels, policy, storage and audit log. Chat is with a communicator worker. Added @mention. Expanded this tab with the system parts, data model, flows and spikes. |

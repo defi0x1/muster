@@ -1,6 +1,6 @@
 [package]
 name = "muster-broker-web"
-description = "axum: API, live updates, passkeys, admin pages."
+description = "axum: JSON API, SSE, WebSocket, passkeys; serves the embedded SPA."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

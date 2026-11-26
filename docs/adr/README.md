@@ -17,3 +17,4 @@ ADRs are immutable. To change a decision, change the spec in a PR and add a new 
 | [ADR-009](009-large-files-outside-git.md) | Large files live in storage that never overlaps Git | Accepted |
 | [ADR-010](010-name-communicator.md) | The chat agent is called communicator | Accepted |
 | [ADR-011](011-product-name-muster.md) | The product is called Muster | Accepted |
+| [ADR-012](012-one-repo-react-spa.md) | Backend and web UI in one repository; the web UI is one React SPA | Accepted |
