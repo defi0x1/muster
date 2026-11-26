@@ -22,7 +22,7 @@ function guard(n,fn){try{fn()}catch(e){fail++;failures.push(n+" threw "+e.messag
 const S=()=>T.S;
 const actions=[...src.matchAll(/data-a="([a-z0-9]+)"/g)].map(m=>m[1]);
 
-guard("landing",()=>{check("sign-up offered",has("Sign up")||has("passkey"))});
+guard("landing",()=>{check("sign-up offered",has("Continue with GitHub"))});
 guard("flow via stepper",()=>{
   for(let i=1;i<=13;i++){
     click("step");
@@ -57,11 +57,11 @@ guard("screen map each has distinct content",()=>{
   check("no blank",Object.values(seen).every(v=>v>40));
 });
 guard("git history and tour",()=>{
-  T.init();T.render();check("empty git view",(click("jumpid","S-12"),has("Only main so far")||has("Branches and history")));
-  T.init();T.ff(8);click("nav","tasks");click("tseg","git");
-  check("git view live while running",has("Task branches")&&has("mesh/t-101-invoice-export")&&has("mesh/t-102-previews"));
-  T.ff(12);click("nav","tasks");click("tseg","git");
-  check("git view after merge",has("Merge #128")&&has("pull request #128 merged"));
+  T.init();T.render();check("empty git view",(click("jumpid","S-12"),has("Git history")&&has("newest on top")||has("Newest on top")));
+  T.init();T.ff(8);click("opengit");
+  check("git view live while running",has("muster/t-101-invoice-export")&&has("muster/t-102-previews"));
+  T.ff(12);click("opengit");
+  check("git view after merge",has("(#128)")&&has("fix: invoice export dates"));
   click("tour");check("tour lists functions",has("What it can do")&&has("Large files stay out of Git"));
   const n=(host.innerHTML.match(/data-a="jumpid" data-v="([SW]-\d\d)"/g)||[]).length;check("tour has 12 buttons",n===12);
   for(const id of ["S-02","S-04","S-06","S-07","S-08","S-09","S-11","S-12","W-02"]){T.init();click("jumpid",id);check("tour target "+id+" renders",text().length>60)}

@@ -9,7 +9,7 @@ tok2=open("proto2/tokens.tpl.css",encoding="utf-8").read().replace("@@L@@","#spe
 css=tok+"\n"+tok2+"\n"+base+"\n"+open("proto2/extra.css",encoding="utf-8").read()+"\n"+open("proto2/prod.css",encoding="utf-8").read()+"\n"+open("proto2/mac.css",encoding="utf-8").read()
 css=re.sub(r"/\*.*?\*/","",css,flags=re.S).replace("#app{","#proto-app{")
 js=open("proto2/proto3.js",encoding="utf-8").read()
-html='''<title>Mesh on a Mac</title>
+html='''<title>Muster</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
@@ -27,7 +27,7 @@ body.spec #proto,body.spec .wall,body.spec .walldim{display:none}
 @media(max-width:900px){#proto{height:auto;min-height:calc(100vh - 34px)}}
 </style>
 '''+open("proto2/wall.svg.html",encoding="utf-8").read()+'''<div class="walldim"></div>
-<div id="devbar"><b>Mesh</b><a href="#prototype" id="tp">Prototype</a><a href="#live" id="tl">Live</a><a href="#spec" id="ts">Spec</a></div>
+<div id="devbar"><b>Muster</b><a href="#prototype" id="tp">Prototype</a><a href="#live" id="tl">Live</a><a href="#spec" id="ts">Spec</a></div>
 <div id="proto"><div id="proto-app"></div></div>
 <div id="specwrap"><div class="inner">'''+SPEC+'''</div></div>
 <script>(function(){function r(){var h=location.hash,sp=h==="#spec",lv=h==="#live";document.body.classList.toggle("spec",sp);document.getElementById("tp").className=(sp||lv)?"":"on";document.getElementById("tl").className=lv?"on":"";document.getElementById("ts").className=sp?"on":"";if(window.__mesh){if(lv&&!__mesh.isLive())__mesh.live();else if(!lv&&!sp&&__mesh.isLive())__mesh.reset()}}addEventListener("hashchange",r);r()})()</script>

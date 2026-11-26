@@ -245,3 +245,8 @@ h2::before{content:"## ";color:var(--text-3);font-weight:400}
 @container (max-width:860px){.wb{grid-template-columns:minmax(0,1fr)}.wbctx{border-left:0;border-top:1px solid var(--border-1);min-height:420px}}
 
 .wbctx h2.ell{white-space:normal;overflow:visible;text-overflow:clip;font-size:15px}
+
+
+.refline{display:flex;align-items:center;gap:10px;width:100%;padding:6px 10px;border:1px solid var(--border-1);border-radius:8px;background:var(--bg-sunken);font-size:12px}.refline:hover{border-color:var(--accent)}.refline .ell{flex:1}
+
+.bscreen h1{max-width:720px}
