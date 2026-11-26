@@ -1,0 +1,20 @@
+[package]
+name = "sp6-git-proxy"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Standalone spike: not part of any workspace.
+[workspace]
+
+[dependencies]
+axum = "0.8"
+base64 = "0.22"
+bytes = "1"
+http-body-util = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["stream"] }
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }
+
+[dev-dependencies]
+proptest = "1"

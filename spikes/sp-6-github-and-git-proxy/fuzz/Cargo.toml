@@ -1,0 +1,21 @@
+[package]
+name = "sp6-git-proxy-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+sp6-git-proxy = { path = ".." }
+
+[[bin]]
+name = "parse_push"
+path = "fuzz_targets/parse_push.rs"
+test = false
+doc = false
+bench = false
