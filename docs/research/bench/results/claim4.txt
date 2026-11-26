@@ -1,0 +1,23 @@
+## CLAIM 4: head-of-line blocking. interactive 64 B ping every 5 ms (RTT incl. queue wait) while 100 MiB bulk shares the connection
+bottleneck: userland shaper between client and server (rate shown); 'direct' = plain loopback no shaper. bulk goes client->server, same direction as pings.
+link=50Mbit tcp-alone                rtt_ms p50=0.1 [0.1..0.1] p99=0.3 [0.3..0.3] p99.9=6.2 [1.4..6.2] max=7.3 [6.9..7.3] | bulk MB/s=0.0 [0.0..0.0] | samples~1396
+link=50Mbit tcp-fifo-16k             rtt_ms p50=308.3 [303.0..321.4] p99=354.9 [354.9..365.4] p99.9=363.9 [358.1..384.0] max=376.7 [359.4..390.3] | bulk MB/s=6.2 [6.2..6.2] | samples~2684
+link=50Mbit tcp-fifo-64k             rtt_ms p50=355.7 [355.7..394.8] p99=489.9 [463.2..513.0] p99.9=496.8 [476.6..518.8] max=497.8 [479.7..520.1] | bulk MB/s=6.2 [6.2..6.2] | samples~2686
+link=50Mbit tcp-prio-16k             rtt_ms p50=264.9 [261.6..273.7] p99=309.6 [303.6..310.1] p99.9=314.0 [311.7..315.4] max=315.4 [314.0..318.0] | bulk MB/s=6.2 [6.2..6.2] | samples~2679
+link=50Mbit tcp-prio-16k-smallbuf    rtt_ms p50=76.0 [76.0..76.1] p99=95.6 [95.6..95.7] p99.9=96.9 [96.9..97.6] max=97.8 [97.5..99.0] | bulk MB/s=6.2 [6.2..6.2] | samples~2685
+link=50Mbit ws-alone                 rtt_ms p50=0.1 [0.1..0.1] p99=0.3 [0.3..0.3] p99.9=3.3 [1.0..3.3] max=7.8 [3.4..7.8] | bulk MB/s=0.0 [0.0..0.0] | samples~1396
+link=50Mbit ws-fifo-16k              rtt_ms p50=309.9 [308.3..311.7] p99=356.3 [356.0..359.1] p99.9=372.0 [366.2..374.6] max=379.1 [378.0..381.7] | bulk MB/s=6.2 [6.2..6.2] | samples~2686
+link=50Mbit ws-prio-16k              rtt_ms p50=263.8 [244.2..270.5] p99=304.1 [271.8..310.4] p99.9=311.7 [283.6..312.5] max=312.7 [296.2..313.8] | bulk MB/s=6.2 [6.2..6.2] | samples~2681
+link=50Mbit quic-alone               rtt_ms p50=0.2 [0.2..0.2] p99=0.4 [0.4..0.4] p99.9=1.3 [0.8..1.3] max=5.9 [2.6..5.9] | bulk MB/s=0.0 [0.0..0.0] | samples~1400
+link=50Mbit quic-equalprio           rtt_ms p50=18.0 [17.9..18.1] p99=22.4 [22.4..22.4] p99.9=23.5 [23.5..29.5] max=24.7 [23.7..39.5] | bulk MB/s=6.1 [6.1..6.1] | samples~2651
+link=50Mbit quic-prio                rtt_ms p50=17.4 [17.4..17.7] p99=21.8 [21.8..22.2] p99.9=28.2 [26.7..28.2] max=41.3 [39.2..42.3] | bulk MB/s=6.1 [6.1..6.1] | samples~2647
+link=direct tcp-alone                rtt_ms p50=0.1 [0.1..0.1] p99=0.2 [0.2..0.2] p99.9=2.9 [1.5..2.9] max=3.9 [2.4..3.9] | bulk MB/s=0.0 [0.0..0.0] | samples~1385
+link=direct tcp-fifo-16k             rtt_ms p50=0.1 [0.1..0.1] p99=0.1 [0.1..1.3] p99.9=0.1 [0.1..1.3] max=0.1 [0.1..1.3] | bulk MB/s=3343.7 [2161.7..4351.4] | samples~8
+link=direct tcp-fifo-64k             rtt_ms p50=0.1 [0.1..0.1] p99=0.1 [0.1..0.2] p99.9=0.1 [0.1..0.2] max=0.1 [0.1..0.2] | bulk MB/s=8184.8 [5501.1..8208.9] | samples~3
+link=direct tcp-prio-16k             rtt_ms p50=0.0 [0.0..0.0] p99=0.0 [0.0..0.1] p99.9=0.0 [0.0..0.1] max=0.0 [0.0..0.1] | bulk MB/s=3348.3 [3333.6..3445.2] | samples~5
+link=direct ws-alone                 rtt_ms p50=0.1 [0.1..0.1] p99=0.2 [0.2..0.2] p99.9=0.7 [0.4..0.7] max=1.3 [1.2..1.3] | bulk MB/s=0.0 [0.0..0.0] | samples~1384
+link=direct ws-fifo-16k              rtt_ms p50=0.3 [0.2..0.3] p99=0.6 [0.6..1.4] p99.9=0.6 [0.6..1.4] max=0.6 [0.6..1.4] | bulk MB/s=2813.4 [1932.5..2813.8] | samples~9
+link=direct ws-prio-16k              rtt_ms p50=0.0 [0.0..0.0] p99=0.1 [0.1..0.1] p99.9=0.1 [0.1..0.1] max=0.1 [0.1..0.1] | bulk MB/s=2841.3 [2837.9..2860.6] | samples~6
+link=direct quic-alone               rtt_ms p50=0.1 [0.1..0.1] p99=0.3 [0.3..0.3] p99.9=2.2 [1.1..2.2] max=4.5 [2.5..4.5] | bulk MB/s=0.0 [0.0..0.0] | samples~1404
+link=direct quic-equalprio           rtt_ms p50=1.1 [0.9..1.2] p99=7.6 [5.7..8.5] p99.9=7.6 [5.7..8.5] max=7.6 [5.7..8.5] | bulk MB/s=295.5 [283.7..301.8] | samples~52
+link=direct quic-prio                rtt_ms p50=1.3 [0.9..1.6] p99=10.2 [6.5..12.2] p99.9=10.2 [6.5..12.2] max=10.2 [6.5..12.2] | bulk MB/s=294.3 [280.6..295.9] | samples~44

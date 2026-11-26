@@ -1,0 +1,1 @@
+tcp n=10 audit=true | rss_empty=7.2MB rss_connected=7.5MB -> 30.4 KB/conn | rss_after_load=7.7MB | idle_cpu=0.05% of 1 core (hb 15s, 0.6666666666666666 pings/s) | load_cpu@100msg/s=0.76% | DONE sent=1001 recvd=1001 e2e_p50_us=154 e2e_p99_us=392

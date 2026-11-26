@@ -1,0 +1,8 @@
+## CLAIM 5: serialization of a typical agent message (1M iterations x 3 reps, ns/op)
+sizes: json=327 B  postcard=195 B  bincode1=271 B
+encode into reused buffer: serde_json=253.4 [252.7..256.6] postcard=73.9 [72.6..75.6] bincode1=41.6 [41.5..47.7]
+serde_json  encode_ns=362.6 [360.2..363.6]  decode_ns=559.3 [556.0..568.3]  enc+dec_ns=919.6 [919.4..930.9]
+postcard    encode_ns=260.5 [252.9..262.1]  decode_ns=293.1 [292.6..293.3]  enc+dec_ns=553.6 [546.1..554.7]
+bincode1    encode_ns=70.5 [68.4..74.3]  decode_ns=273.1 [269.6..277.0]  enc+dec_ns=341.5 [340.1..351.3]
+hash 200 B: sha256_ns=109.7 [109.7..111.4]  blake3_ns=277.5 [275.3..279.8]
+hash 4096 B: sha256_ns=2205.7 [2203.0..2207.5]  blake3_ns=2541.6 [2534.0..2550.6]

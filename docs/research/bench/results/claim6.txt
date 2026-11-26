@@ -1,0 +1,8 @@
+## CLAIM 6: reconnect mechanics (loopback TCP, in-process broker, hello + replay of 1 unacked msg, resumed = ack received)
+A socket-kill, broker up, full-jitter base=500ms cap=30s       resume_ms p50=201.4 [130.5..250.3] p99=452.3 [435.6..496.9] min=12.4 [1.6..61.3] max=452.3 [435.6..496.9]
+A socket-kill, broker up, immediate first retry, then jitter   resume_ms p50=1.6 [1.5..1.6] p99=1.9 [1.8..3.6] min=0.3 [0.3..0.3] max=1.9 [1.8..3.6]
+B broker down 3.0 s, base=500ms cap=30s, 15 trials: ms after broker back: p50=1983 p90=3444 max=4278 min=130  | ms after kill: p50=4986 max=7280
+B2 (time-scaled 1/10: base=50ms cap=3s) 8 s outage, ms after broker back: [908.0, 696.0, 2500.0, 1218.0]
+C herd 1000 workers, 2 s outage: ms after broker back p50=833 p99=6879 last=8788
+C herd 1000 workers, 2 s outage: ms after broker back p50=912 p99=6889 last=15219
+C herd 1000 workers, 2 s outage: ms after broker back p50=965 p99=6928 last=13814
