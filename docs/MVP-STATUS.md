@@ -62,6 +62,16 @@ Pass criteria:
 | Too many permission prompts: 15 for three small tasks. | `acceptEdits` plus a narrow allowlist (read-only git and Claude's Read, Glob and Grep tools) and explicit deny rules. The approval count per task is now in the audit log, for tuning. |
 | `jsonwebtoken` 9.3 advisory (Dependabot). | The GitHub App JWT is signed directly with `ring`; `jsonwebtoken` is gone. |
 
+## Re-check after the fixes
+
+A second short live run from the fresh clone, built with `cargo xtask build`. It used two workers
+(`coder`, `tester`) and asked for a feature on coder plus a test run of coder's branch on tester.
+- **Plan to pull request:** 53 s, with 2 approvals. The first run took 103 s and 3 approvals.
+- **Branch reading works:** tester checked out `origin/muster/<coder task>` and tested coder's commit `7debf63`, as `TEST-RESULT.md` records.
+- **No unprompted step:** the communicator proposed the tester step by itself once the pull request opened.
+- **Clean commits:** they carry the owner's git identity and no trailer.
+- **Approval counts in the audit log:** coder asked 2 times and tester 4 times. That is fewer prompts than before. Bash used to write files or run Python still asks, as decided.
+
 ## Spike results
 
 | Spike | Verdict | Numbers |
