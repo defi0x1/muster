@@ -7,13 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::process::ExitCode;
 
 /// Rule 1: these never touch the network or the clock directly.
-const PURE: &[&str] = &[
-    "muster-proto",
-    "muster-broker-core",
-    "muster-worker-core",
-    "muster-cas",
-    "muster-manifest",
-];
+const PURE: &[&str] = &["muster-proto"];
 
 /// Crates that give direct network or clock access. A pure crate may not
 /// depend on any of them, directly or through another crate.
@@ -40,15 +34,18 @@ const NET_OR_CLOCK: &[&str] = &[
 ];
 
 /// Rule 2: only these crates hold GitHub credentials.
-const GITHUB_HOLDERS: &[&str] = &["muster-forge-github", "muster-git-proxy"];
+const GITHUB_HOLDERS: &[&str] = &["muster-broker", "muster-git-proxy"];
 
 /// Crates that can hold GitHub credentials. Only GITHUB_HOLDERS may depend on them directly.
 const GITHUB_CREDENTIAL_CRATES: &[&str] = &["octocrab", "jsonwebtoken"];
 
 /// Machine-side crates. They may never depend on a GITHUB_HOLDER, directly or not.
 fn is_worker_side(name: &str) -> bool {
-    name.starts_with("muster-worker-") || name == "muster-agent-sandbox"
+    name == "muster-worker"
 }
+
+/// The one binary. Every workspace crate except xtask must be reachable from it.
+const BINARY: &str = "muster";
 
 fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
@@ -61,10 +58,17 @@ fn main() -> ExitCode {
 }
 
 fn check_boundaries() -> ExitCode {
-    let meta = MetadataCommand::new()
-        .exec()
-        .expect("cargo metadata failed");
-    let graph = normal_deps(&meta);
+    let meta = match MetadataCommand::new().exec() {
+        Ok(meta) => meta,
+        Err(e) => {
+            eprintln!("cargo metadata failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let Some(graph) = normal_deps(&meta) else {
+        eprintln!("cargo metadata has no resolve graph");
+        return ExitCode::FAILURE;
+    };
     let name = |id: &PackageId| meta[id].name.to_string();
     let mut errors = Vec::new();
 
@@ -104,6 +108,22 @@ fn check_boundaries() -> ExitCode {
         }
     }
 
+    if let Some(bin) = meta
+        .workspace_packages()
+        .into_iter()
+        .find(|p| p.name.as_str() == BINARY)
+    {
+        let reach = reachable(&graph, &bin.id);
+        for pkg in meta.workspace_packages() {
+            let me = pkg.name.as_str();
+            if me != BINARY && me != "xtask" && !reach.contains(&pkg.id) {
+                errors.push(format!("{me} is not reachable from the `{BINARY}` binary."));
+            }
+        }
+    } else {
+        errors.push(format!("no `{BINARY}` package in the workspace"));
+    }
+
     if errors.is_empty() {
         println!("boundaries ok");
         ExitCode::SUCCESS
@@ -116,12 +136,9 @@ fn check_boundaries() -> ExitCode {
 }
 
 /// Package -> its normal (non-dev, non-build) dependencies, from the resolved graph.
-fn normal_deps(meta: &Metadata) -> HashMap<PackageId, Vec<PackageId>> {
-    let resolve = meta
-        .resolve
-        .as_ref()
-        .expect("cargo metadata has no resolve graph");
-    resolve
+fn normal_deps(meta: &Metadata) -> Option<HashMap<PackageId, Vec<PackageId>>> {
+    let resolve = meta.resolve.as_ref()?;
+    let graph = resolve
         .nodes
         .iter()
         .map(|node| {
@@ -133,7 +150,8 @@ fn normal_deps(meta: &Metadata) -> HashMap<PackageId, Vec<PackageId>> {
                 .collect();
             (node.id.clone(), deps)
         })
-        .collect()
+        .collect();
+    Some(graph)
 }
 
 fn reachable(graph: &HashMap<PackageId, Vec<PackageId>>, start: &PackageId) -> HashSet<PackageId> {

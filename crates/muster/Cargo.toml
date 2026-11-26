@@ -1,0 +1,18 @@
+[package]
+name = "muster"
+description = "The one binary: muster broker | worker | attach."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "muster"
+path = "src/main.rs"
+
+[dependencies]
+muster-broker = { path = "../broker" }
+muster-worker = { path = "../worker" }
+
+[lints]
+workspace = true

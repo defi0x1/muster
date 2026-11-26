@@ -1,0 +1,13 @@
+[package]
+name = "muster-worker"
+description = "The worker process: pairing, pty sessions, worktrees, event channel."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+muster-proto = { path = "../proto" }
+
+[lints]
+workspace = true

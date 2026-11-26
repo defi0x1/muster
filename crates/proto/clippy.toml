@@ -1,3 +1,5 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
 # Boundary rule (docs/spec/SPEC.md, "Rust: workspace layout and rules"):
 # this crate never touches the network or the clock directly. Take a Clock or
 # Transport trait instead, so simtest can drive it. CI runs clippy with -D warnings.

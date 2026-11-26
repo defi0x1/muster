@@ -48,67 +48,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
-name = "muster-agent-sandbox"
+name = "muster"
 version = "0.0.0"
+dependencies = [
+ "muster-broker",
+ "muster-worker",
+]
 
 [[package]]
-name = "muster-audit"
+name = "muster-broker"
 version = "0.0.0"
-
-[[package]]
-name = "muster-broker-core"
-version = "0.0.0"
-
-[[package]]
-name = "muster-broker-vault"
-version = "0.0.0"
-
-[[package]]
-name = "muster-broker-web"
-version = "0.0.0"
-
-[[package]]
-name = "muster-cas"
-version = "0.0.0"
-
-[[package]]
-name = "muster-fake-forge"
-version = "0.0.0"
-
-[[package]]
-name = "muster-forge"
-version = "0.0.0"
-
-[[package]]
-name = "muster-forge-github"
-version = "0.0.0"
-
-[[package]]
-name = "muster-git-credential"
-version = "0.0.0"
-
-[[package]]
-name = "muster-git-ops"
-version = "0.0.0"
+dependencies = [
+ "muster-git-proxy",
+ "muster-proto",
+]
 
 [[package]]
 name = "muster-git-proxy"
-version = "0.0.0"
-
-[[package]]
-name = "muster-manifest"
-version = "0.0.0"
-
-[[package]]
-name = "muster-mesh-ca"
-version = "0.0.0"
-
-[[package]]
-name = "muster-mesh-session"
-version = "0.0.0"
-
-[[package]]
-name = "muster-policy-gate"
 version = "0.0.0"
 
 [[package]]
@@ -116,40 +72,11 @@ name = "muster-proto"
 version = "0.0.0"
 
 [[package]]
-name = "muster-simtest"
+name = "muster-worker"
 version = "0.0.0"
-
-[[package]]
-name = "muster-svc-install"
-version = "0.0.0"
-
-[[package]]
-name = "muster-telemetry"
-version = "0.0.0"
-
-[[package]]
-name = "muster-term-relay"
-version = "0.0.0"
-
-[[package]]
-name = "muster-updater"
-version = "0.0.0"
-
-[[package]]
-name = "muster-worker-cli"
-version = "0.0.0"
-
-[[package]]
-name = "muster-worker-core"
-version = "0.0.0"
-
-[[package]]
-name = "muster-worker-daemon"
-version = "0.0.0"
-
-[[package]]
-name = "muster-worker-tray"
-version = "0.0.0"
+dependencies = [
+ "muster-proto",
+]
 
 [[package]]
 name = "proc-macro2"

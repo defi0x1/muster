@@ -30,12 +30,27 @@ Every pull request runs, and each must pass:
 `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, `cargo xtask check-boundaries`,
 `cargo deny check` and `cargo audit`.
 
-The boundary rules from the spec are enforced, not just written down:
-- `proto`, `broker-core`, `worker-core`, `cas` and `manifest` never touch the network or the clock.
-  Their `clippy.toml` bans `Instant::now`, `SystemTime::now`, `thread::sleep` and `std::net`;
-  `xtask` fails if they reach `tokio`, `hyper`, `quinn` or another network crate.
-- Only `forge-github` and `git-proxy` may depend on GitHub credential crates (`octocrab`, `jsonwebtoken`),
-  and no `worker-*` crate or `agent-sandbox` may depend on those two.
+## Crates
+Five crates for the first build (the module names inside follow the old crate plan, so a module
+can be split back out when a spec feature needs it):
+
+| Crate | What it is |
+|---|---|
+| `crates/proto` | Wire types, IDs and errors. No I/O. Types for the web UI come from here (ts-rs). |
+| `crates/broker` | The website: relay, registry, policy, vault, audit, forge (GitHub and a fake for tests), API, SQLite. |
+| `crates/git-proxy` | Smart-HTTP Git proxy with the ref policy. Separate because it is security-critical and fuzzed. |
+| `crates/worker` | The worker process: pairing, pty sessions, worktrees, event channel. |
+| `crates/muster` | The one binary: `muster broker`, `muster worker`, `muster attach`. |
+
+`xtask` holds repo tasks. `web/` holds the SPA.
+
+The boundary rules are enforced by `cargo xtask check-boundaries`, not just written down:
+- `proto` never touches the network or the clock: its `clippy.toml` bans `Instant::now`,
+  `SystemTime::now`, `thread::sleep` and `std::net`, and it may not reach `tokio`, `hyper` or
+  another network crate.
+- Only `broker` and `git-proxy` may depend on GitHub credential crates (`octocrab`, `jsonwebtoken`),
+  and `worker` may not reach either of them.
+- Every crate is reachable from the `muster` binary.
 
 ## Setup
 Run `scripts/setup.sh` once after cloning. It installs the commit-msg hook that checks

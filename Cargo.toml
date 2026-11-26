@@ -2,31 +2,10 @@
 resolver = "3"
 members = [
     "crates/proto",
-    "crates/broker-core",
-    "crates/broker-web",
-    "crates/broker-vault",
-    "crates/policy-gate",
-    "crates/audit",
-    "crates/mesh-session",
-    "crates/mesh-ca",
-    "crates/forge",
-    "crates/forge-github",
+    "crates/broker",
     "crates/git-proxy",
-    "crates/git-ops",
-    "crates/git-credential",
-    "crates/cas",
-    "crates/manifest",
-    "crates/term-relay",
-    "crates/worker-core",
-    "crates/agent-sandbox",
-    "crates/worker-daemon",
-    "crates/worker-tray",
-    "crates/worker-cli",
-    "crates/svc-install",
-    "crates/updater",
-    "crates/simtest",
-    "crates/fake-forge",
-    "crates/telemetry",
+    "crates/worker",
+    "crates/muster",
     "xtask",
 ]
 
@@ -38,5 +17,10 @@ rust-version = "1.96"
 # Shared dependency versions go here as crates start using them (see docs/spec/SPEC.md, crate choices).
 [workspace.dependencies]
 
+[workspace.lints.rust]
+unsafe_code = "deny"
+
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"

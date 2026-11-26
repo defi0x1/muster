@@ -11,16 +11,17 @@ Rules for any agent (or person) working in Muster (see ADR-011 for the name).
 If two sources disagree, the higher one wins; fix the lower one in the same PR.
 
 ## Do not build around Open items
-Rows marked **Recommended** or **Open** are not settled. Do not write code that assumes an answer
-to them. In particular these wait for spikes:
-- How a machine uses a lease: short-lived credential vs loopback proxy (SP-1, SP-1b)
-- Driving an agent from a worker (SP-2)
-- Pause vs re-queue after sleep (SP-3)
-- Relay and enrollment (SP-4)
-- Windows: WSL2 vs native sandbox (SP-5)
-- GitHub sign-in and App install in one flow, revoking installation tokens (SP-6)
+Rows marked **Recommended** or **Open** are not settled. For the first build, agentics-70 (the spec
+session, deciding for the owner on 2026-11-27) settled these; follow them and do not reopen them:
+- Transport: WebSocket over localhost, broker bound to 127.0.0.1. No QUIC, no fallback, no mTLS yet.
+- Pairing: ed25519 key pair in the worker's folder, code confirmed on the website, a signed challenge
+  on every connection, session tokens bound to the connection, caller identity set by the broker.
+- Login: the session uses the login on the computer first; the broker lends one only once SP-1 shows how.
+- After sleep: pause, as the prototype shows.
+- Sandbox: none yet. The cwd is the worktree, the environment is an allowlist, no GitHub token on a worker.
+- Agents: Claude only until Codex is installed and tested.
 
-If a task needs one of these answered, stop and raise it instead of picking.
+Anything else that is Open: stop and raise it instead of picking.
 
 ## Product code
 The owner locked the spec and the prototype on 2026-11-27. Build the first build, Alpha local

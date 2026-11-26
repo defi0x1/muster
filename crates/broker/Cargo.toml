@@ -1,0 +1,14 @@
+[package]
+name = "muster-broker"
+description = "The website: relay, registry, policy, vault, audit, forge, API."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+muster-proto = { path = "../proto" }
+muster-git-proxy = { path = "../git-proxy" }
+
+[lints]
+workspace = true
