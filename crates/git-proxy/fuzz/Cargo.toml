@@ -1,0 +1,22 @@
+[package]
+name = "muster-git-proxy-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace: not a member of the Muster workspace.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+muster-git-proxy = { path = ".." }
+
+[[bin]]
+name = "parse_push"
+path = "fuzz_targets/parse_push.rs"
+test = false
+doc = false
+bench = false
