@@ -1,0 +1,82 @@
+# Alpha local: how the parts fit
+
+Working design for the first build (BUILD-ORDER.md). The spec and the ADRs win over this file.
+Wire and API types are in `crates/proto`; this file says how they are used.
+
+## Processes
+
+| Command | What runs |
+|---|---|
+| `muster broker` | axum on `127.0.0.1:7777` only. SQLite and the audit log in `~/.muster/broker/`. Serves the SPA, the API, the worker WebSocket and the Git proxy. Starts the communicator. |
+| `muster worker` | Run in a terminal tab inside a folder. Key in `<folder>/.muster/worker.json` (0600). Connects to `ws://127.0.0.1:7777/worker`. Runs each session's agent in a pty it owns; the tab shows the session it is attached to. |
+| `muster attach <session>` | Same computer: shows a session's live screen from the worker's local socket. |
+| `muster mcp` | Started by an agent as an MCP server (stdio). Gives the agent peer tools. Never started by hand. |
+
+## Pairing (F-1, R-01, CLAUDE.md decisions)
+
+1. Worker sends `Hello` (public key, folder name, scope, agent login). Broker sends `Challenge`, worker sends `Proof`.
+2. Known key: `Welcome`. Unknown key: broker makes a code from the challenge nonce and the public key
+   (first 6 digits of a hash, shown as `123-456`), sends `PairPending`, and lists a `Pairing` on the website.
+3. The tab prints the code. The person confirms on the website (`POST /api/pairings/{id}/confirm`).
+   Broker stores the public key, sends `Welcome`. Nothing is trusted before that.
+4. Identity: the worker id is bound to the WebSocket. Every `session` in a worker frame must be a
+   session the broker started on, or registered for, that connection; otherwise the frame is dropped
+   and audited. No frame can name its sender.
+
+## Browser API (all JSON, under `/api`)
+
+Browser requests carry a session cookie from sign-in. Every non-GET needs header `x-muster: 1`
+(cheap CSRF guard); WebSocket upgrades check `Origin`.
+
+| Method and path | Body | Returns |
+|---|---|---|
+| GET `/api/me` | | `{ signed_in, user, repository }` |
+| GET `/api/auth/github` | | redirect to GitHub (real forge) or straight back (fake forge) |
+| GET `/api/auth/github/callback` | | sets the cookie, redirects to `/` |
+| GET `/api/snapshot` | | `Snapshot` |
+| GET `/api/live` | | SSE stream of `Live` |
+| POST `/api/say` | `Say` | `Message` (the person's line). `@name text` goes to that worker or session; anything else to the communicator |
+| POST `/api/pairings/{id}/confirm` and `/reject` | | `{}` |
+| POST `/api/plans/{id}/approve` and `/reject` | | `Plan` |
+| POST `/api/approvals/{id}` | `Decide` | `Approval` |
+| POST `/api/tasks/{id}/stop` | | `Task` |
+| POST `/api/tasks/{id}/merge` | | `Task` (fake forge merges; GitHub: the person merges on github.com) |
+| PUT `/api/workers/{id}/settings` | `WorkerSettings` | `Worker` |
+| GET `/api/sessions/{id}/steps` | | `Step[]` (memory only, last 500) |
+| POST `/api/sessions/{id}/control` | `{ take: bool }` | `Session` (the UI asks for confirmation first; audited) |
+| WS `/api/sessions/{id}/screen` | binary in only while controlled | binary pty bytes: a snapshot first, then changes |
+| GET `/api/audit?after={seq}` | | `AuditEvent[]` |
+
+## Git (ADR-008, ADR-019)
+
+- Each task gets a random secret. The worker's clone and push URL is
+  `http://127.0.0.1:7777/git/{secret}/repo.git`. The secret maps to exactly one task; the proxy
+  allows only `refs/heads/muster/{task}`. No GitHub token ever reaches the worker.
+- Upstream is the forge: GitHub with an installation token added by the proxy, or the fake forge
+  (a bare repository under `~/.muster/broker/fake-forge/` served by `git http-backend`).
+- After `Pushed`, the broker opens the pull request through the forge trait.
+
+## Sessions and agents
+
+- The worker starts `claude` in a pty in the task worktree `<folder>/.muster/worktrees/{task}` on
+  branch `muster/{task}`, with a settings file we write (hooks to the worker's unix socket) and
+  repository agent config turned off (details from SP-2).
+- Environment is an allowlist: PATH, HOME, USER, LANG, TERM, SHELL, TMPDIR, plus what the login stage needs.
+- Steps come from hooks/transcript, never from the screen. Permission prompts become `PermissionAsk`;
+  the website or the tab can answer; whichever answers first wins and the other side is told.
+- Messages to a session (`Deliver`) are typed into its pty when the agent is idle, else queued.
+- When the agent is done, the worker commits, pushes through the proxy and sends `Pushed`.
+
+## Communicator
+
+Recommended in the spec, not confirmed: a Claude session started next to the broker. In this build the
+broker runs `claude -p --output-format stream-json --resume <id>` per chat turn in
+`~/.muster/broker/communicator/`, with `muster mcp --communicator` as its only tools:
+`list_workers`, `list_tasks`, `propose_plan`, `send`. The communicator's token is refused by every
+endpoint that approves, denies, changes policy, opens a terminal or touches the vault (T-04).
+A plan is checked by broker code (workers exist, owned paths do not overlap) before it shows.
+
+## Audit
+
+Append-only, hash-chained lines in `~/.muster/broker/audit.log`, written by one task that batches
+records and flushes on 50 ms or 256 records (group commit). Never one fsync per record.
