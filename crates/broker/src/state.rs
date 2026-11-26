@@ -75,7 +75,37 @@ pub struct State {
     pub queue: Vec<Queued>,
     /// Browser cookie -> user.
     pub users: HashMap<String, String>,
+    /// `state` values of sign-ins that were started and not finished yet.
+    pub sign_in_states: Nonces,
+    /// `state` values of GitHub App creations started from `/setup/github`.
+    pub setup_states: Nonces,
     next_conn: u64,
+}
+
+/// One-time values a callback must bring back (OAuth `state`). Keeps the newest few.
+#[derive(Default)]
+pub struct Nonces(VecDeque<String>);
+
+impl Nonces {
+    const KEPT: usize = 32;
+
+    pub fn add(&mut self, v: String) {
+        self.0.push_back(v);
+        if self.0.len() > Self::KEPT {
+            self.0.pop_front();
+        }
+    }
+
+    /// True once per value that was added.
+    pub fn take(&mut self, v: &str) -> bool {
+        match self.0.iter().position(|x| x == v) {
+            Some(i) => {
+                self.0.remove(i);
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -107,6 +137,14 @@ impl State {
             s.tasks.insert(t.id.clone(), t);
         }
         for rec in db.all::<SecretRec>(db::SECRET).await? {
+            // A secret of a task that ended is dead (ADR-019).
+            if s.tasks
+                .get(&rec.task)
+                .is_none_or(|t| crate::git::ended(t.status))
+            {
+                db.delete(db::SECRET, &rec.secret).await?;
+                continue;
+            }
             s.task_secret.insert(rec.task.clone(), rec.secret.clone());
             s.secrets.insert(rec.secret, rec.task);
         }

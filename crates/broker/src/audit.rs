@@ -128,6 +128,30 @@ impl Audit {
         }
     }
 
+    /// [`Audit::record`] for callers that cannot await (the Git proxy's hook). Never blocks;
+    /// the record is lost (and logged) only if the writer is 4096 records behind.
+    pub fn record_now(
+        &self,
+        actor: &str,
+        action: &str,
+        target: &str,
+        route: &str,
+        rule: Option<&str>,
+        at_ms: u64,
+    ) {
+        let entry = Entry {
+            actor: actor.into(),
+            action: action.into(),
+            target: target.into(),
+            route: route.into(),
+            rule: rule.map(Into::into),
+            at_ms,
+        };
+        if self.tx.try_send(Cmd::Record(entry)).is_err() {
+            tracing::error!("audit writer is full or gone; record lost: {action} {target}");
+        }
+    }
+
     /// Wait until everything recorded so far is on disk.
     pub async fn flush(&self) {
         let (tx, rx) = oneshot::channel();

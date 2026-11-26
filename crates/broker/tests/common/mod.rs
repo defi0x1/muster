@@ -32,19 +32,25 @@ pub async fn start() -> TestBroker {
 
 /// A broker whose config is made from its data folder.
 pub async fn start_with(config: impl FnOnce(std::path::PathBuf) -> Config) -> TestBroker {
-    let dir = std::env::temp_dir().join(format!("muster-test-{}", rand::random::<u64>()));
-    let broker = Broker::open(config(dir.clone())).await.unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let b = broker.clone();
-    tokio::spawn(async move { b.serve(listener, std::future::pending()).await });
-    let mut tb = TestBroker {
-        broker,
-        port,
-        cookie: String::new(),
-        dir,
-    };
-    let (status, headers, _) = tb.http("GET", "/api/auth/github/callback", &[], "").await;
+    let dir = temp_dir();
+    start_in(dir.clone(), config(dir)).await
+}
+
+pub fn temp_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("muster-test-{}", rand::random::<u64>()))
+}
+
+/// A broker with this config in `dir`, signed in through `/api/auth/github` and its callback.
+pub async fn start_in(dir: std::path::PathBuf, config: Config) -> TestBroker {
+    let mut tb = start_signed_out(dir, config).await;
+    let port = tb.port;
+    let (status, headers, _) = tb.http("GET", "/api/auth/github", &[], "").await;
+    assert_eq!(status, 303);
+    let callback = header(&headers, "location")
+        .strip_prefix(&format!("http://127.0.0.1:{port}"))
+        .unwrap()
+        .to_string();
+    let (status, headers, _) = tb.http("GET", &callback, &[], "").await;
     assert_eq!(status, 303);
     let set = headers
         .lines()
@@ -57,6 +63,31 @@ pub async fn start_with(config: impl FnOnce(std::path::PathBuf) -> Config) -> Te
         .unwrap()
         .to_string();
     tb
+}
+
+/// A broker with this config in `dir`, not signed in.
+pub async fn start_signed_out(dir: std::path::PathBuf, config: Config) -> TestBroker {
+    let broker = Broker::open(config).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let b = broker.clone();
+    tokio::spawn(async move { b.serve(listener, std::future::pending()).await });
+    TestBroker {
+        broker,
+        port,
+        cookie: String::new(),
+        dir,
+    }
+}
+
+/// A header's value from raw header text.
+pub fn header(head: &str, name: &str) -> String {
+    head.lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+        })
+        .unwrap_or_default()
 }
 
 impl TestBroker {

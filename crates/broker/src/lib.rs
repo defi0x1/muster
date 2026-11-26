@@ -6,17 +6,19 @@ pub mod audit;
 pub mod communicator;
 mod db;
 pub mod forge;
+mod git;
 pub mod lease;
 pub mod mcp;
 pub mod policy;
 mod registry;
 mod relay;
+mod setup;
 mod state;
 mod web;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use muster_proto::api::{Live, Message};
@@ -27,7 +29,7 @@ use tokio::sync::broadcast;
 pub use communicator::{
     ClaudeCommunicator, Communicator, Settings as CommunicatorSettings, StubCommunicator,
 };
-pub use forge::{Forge, StubForge};
+pub use forge::{FakeForge, Forge, ForgeError, GitHubForge, GitHubSettings, GitHubUrls, StubForge};
 
 use audit::Audit;
 use db::Db;
@@ -43,6 +45,8 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("audit: {0}")]
     Audit(#[from] audit::AuditError),
+    #[error("git proxy: {0}")]
+    Git(#[from] muster_git_proxy::ProxyError),
 }
 
 /// How to start a broker. `Config::new` uses the stub forge and the stub communicator.
@@ -51,6 +55,8 @@ pub struct Config {
     pub data_dir: PathBuf,
     pub forge: Arc<dyn Forge>,
     pub communicator: Arc<dyn Communicator>,
+    /// Where `/setup/github` creates the GitHub App.
+    pub github: GitHubUrls,
 }
 
 impl Config {
@@ -59,6 +65,7 @@ impl Config {
             data_dir,
             forge: Arc::new(StubForge::default()),
             communicator: Arc::new(StubCommunicator),
+            github: GitHubUrls::default(),
         }
     }
 }
@@ -77,6 +84,9 @@ pub(crate) struct Shared {
     /// The communicator's bearer token. It gets the communicator capability only (T-04).
     communicator_token: String,
     port: AtomicU16,
+    data_dir: PathBuf,
+    github: GitHubUrls,
+    git: OnceLock<muster_git_proxy::GitProxy>,
 }
 
 impl Broker {
@@ -86,7 +96,11 @@ impl Broker {
         let (live, _) = broadcast::channel(1024);
         let audit = Audit::open(config.data_dir.join("audit.log"), live.clone()).await?;
         let state = State::load(&db).await?;
-        Ok(Self(Arc::new(Shared {
+        // Spooled pushes and pack inspection; leftovers from a crash are thrown away.
+        let git_tmp = config.data_dir.join("git-tmp");
+        let _ = tokio::fs::remove_dir_all(&git_tmp).await;
+        tokio::fs::create_dir_all(&git_tmp).await?;
+        let broker = Self(Arc::new(Shared {
             db,
             audit,
             live,
@@ -95,7 +109,13 @@ impl Broker {
             communicator: config.communicator,
             communicator_token: random_hex(32),
             port: AtomicU16::new(7777),
-        })))
+            data_dir: config.data_dir,
+            github: config.github,
+            git: OnceLock::new(),
+        }));
+        let proxy = git::proxy(Arc::downgrade(&broker.0), git_tmp)?;
+        let _ = broker.0.git.set(proxy);
+        Ok(broker)
     }
 
     /// Serve the website, the API and the worker WebSocket until `shutdown` resolves.
@@ -106,10 +126,16 @@ impl Broker {
     ) -> Result<(), Error> {
         let addr = listener.local_addr()?;
         self.0.port.store(addr.port(), Ordering::Relaxed);
+        self.0
+            .forge
+            .serving(&format!("http://127.0.0.1:{}", addr.port()));
         tracing::info!("broker on http://{addr}");
-        axum::serve(listener, self.router())
+        let refresh = tokio::spawn(self.clone().refresh_git());
+        let served = axum::serve(listener, self.router())
             .with_graceful_shutdown(shutdown)
-            .await?;
+            .await;
+        refresh.abort();
+        served?;
         self.0.audit.flush().await;
         Ok(())
     }
@@ -127,7 +153,7 @@ impl Broker {
         &self.0.audit
     }
 
-    /// The task a Git proxy secret belongs to (seam for the Git proxy, ADR-019).
+    /// The task a live Git proxy secret belongs to (ADR-019).
     pub fn task_for_git_secret(&self, secret: &str) -> Option<TaskId> {
         self.state().secrets.get(secret).cloned()
     }

@@ -277,6 +277,9 @@ impl Broker {
         };
         self.record(&worker.0, "session.bind", &session.0, "kept", None)
             .await;
+        if let Some(t) = &t {
+            self.prepare_git(&t.id).await;
+        }
         self.publish(s, t).await;
         self.publish_worker(worker).await;
         self.flush_queue(worker, session).await;
@@ -323,7 +326,8 @@ impl Broker {
             let tx = st.conns.get(worker).map(|c| c.tx.clone());
             (task, info, tx)
         };
-        self.new_secret(&task.id).await;
+        let secret = self.new_secret(&task.id).await;
+        self.prepare_git(&task.id).await;
         self.save(db::TASK, &task.id.0, &task).await;
         self.record(&worker.0, "task.own_session", &task.id.0, "kept", None)
             .await;
@@ -331,10 +335,18 @@ impl Broker {
         self.live(Live::Session(sess));
         self.publish_worker(worker).await;
         send(
-            tx,
+            tx.clone(),
             BrokerMsg::OwnSessionTask {
                 session: session.clone(),
                 task: task.id,
+            },
+        )
+        .await;
+        send(
+            tx,
+            BrokerMsg::OwnSessionGit {
+                session: session.clone(),
+                git_url: self.git_url(&secret),
             },
         )
         .await;
@@ -348,6 +360,12 @@ impl Broker {
             tid.and_then(|t| st.tasks.get(&t).cloned())
         };
         let Some(task) = task else { return };
+        if task.pull_request.is_some() {
+            // The pull request follows its branch; a later push needs no new one.
+            return self
+                .record("broker", "pull_request.update", &task.id.0, "kept", None)
+                .await;
+        }
         match self.0.forge.open_pull_request(&task, head, summary).await {
             Ok(pr) => {
                 let t = {
@@ -362,12 +380,16 @@ impl Broker {
                     .await;
                 self.publish(None, t).await;
             }
-            Err(e) => tracing::error!("opening the pull request for {}: {e}", task.id),
+            Err(e) => {
+                tracing::error!("opening the pull request for {}: {e}", task.id);
+                self.record("broker", "pull_request.failed", &task.id.0, "kept", None)
+                    .await;
+            }
         }
     }
 
     async fn session_ended(&self, worker: &WorkerId, session: &SessionId, outcome: Outcome) {
-        let (s, t) = {
+        let (s, t, tid) = {
             let mut st = self.state();
             let s = set_session_state(&mut st, session, SessionState::Ended);
             if let Some(x) = st.sessions.get_mut(session) {
@@ -375,7 +397,7 @@ impl Broker {
                 x.info.controlled = false;
             }
             let tid = st.sessions.get(session).and_then(|s| s.info.task.clone());
-            let t = tid.and_then(|tid| {
+            let t = tid.clone().and_then(|tid| {
                 let task = st.tasks.get(&tid)?;
                 let status = match outcome {
                     Outcome::Failed => TaskStatus::Failed,
@@ -385,16 +407,19 @@ impl Broker {
                 };
                 set_task_status(&mut st, &tid, status)
             });
-            (s, t)
+            (s, t, tid)
         };
         self.record(&worker.0, "session.end", &session.0, "kept", None)
             .await;
+        if let Some(tid) = &tid {
+            self.end_git(tid).await;
+        }
         self.publish(s, t).await;
         self.publish_worker(worker).await;
         self.start_queued().await;
     }
 
-    async fn new_secret(&self, task: &TaskId) -> String {
+    pub(crate) async fn new_secret(&self, task: &TaskId) -> String {
         let secret = random_hex(32);
         {
             let mut st = self.state();
@@ -425,7 +450,6 @@ impl Broker {
 
     /// Start every queued task whose worker is connected and whose paths are free.
     pub(crate) async fn start_queued(&self) {
-        let port = self.port();
         let starts = {
             let mut st = self.state();
             let queued: Vec<TaskId> = st
@@ -483,19 +507,20 @@ impl Broker {
                 };
                 let start = BrokerMsg::StartSession(StartSession {
                     session: sid,
-                    task: tid,
+                    task: tid.clone(),
                     parent: None,
                     title: task.title.clone(),
                     prompt,
-                    git_url: format!("http://127.0.0.1:{port}/git/{secret}/repo.git"),
+                    git_url: self.git_url(&secret),
                     base: "main".into(),
                     owned_paths: task.owned_paths.clone(),
                 });
-                starts.push((worker, info, t, conn.1, start));
+                starts.push((worker, info, t, conn.1, start, tid));
             }
             starts
         };
-        for (worker, info, t, tx, start) in starts {
+        for (worker, info, t, tx, start, tid) in starts {
+            self.prepare_git(&tid).await;
             self.record("broker", "session.start", &info.id.0, "kept", None)
                 .await;
             self.publish(Some(info), t).await;

@@ -323,13 +323,21 @@ async fn chat_without_at_goes_to_the_communicator() {
 }
 
 #[tokio::test]
-async fn spa_fallback_git_seam_and_unknown_api() {
+async fn spa_fallback_git_proxy_and_unknown_api() {
     let tb = common::start().await;
     let (code, head, _) = tb.http("GET", "/tasks/t-1", &[], "").await;
     assert_eq!(code, 200);
     assert!(head.to_ascii_lowercase().contains("text/html"));
-    let (code, _, _) = tb.http("GET", "/git/abc/repo.git/info/refs", &[], "").await;
-    assert_eq!(code, 501);
+    // The Git proxy answers an unknown secret with 403.
+    let (code, _, _) = tb
+        .http(
+            "GET",
+            "/git/abc/repo.git/info/refs?service=git-upload-pack",
+            &[],
+            "",
+        )
+        .await;
+    assert_eq!(code, 403);
     let cookie = tb.cookie.clone();
     let (code, _, _) = tb
         .http("GET", "/api/nope", &[("cookie", &cookie)], "")

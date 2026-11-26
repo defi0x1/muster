@@ -22,10 +22,11 @@ use muster_proto::worker::BrokerMsg;
 use muster_proto::{Agent, ApprovalId, MAX_SCREEN_CHUNK, PlanId, SessionId, TaskId, WorkerId};
 use serde::Deserialize;
 
+use crate::forge::{Merged, SignIn};
 use crate::policy::{self, Action, Caller};
 use crate::relay::{screen_ws, set_task_status};
 use crate::state::{Target, overlaps};
-use crate::{Broker, db, new_id, now_ms, random_hex, registry, web};
+use crate::{Broker, db, new_id, now_ms, random_hex, registry, setup, web};
 
 const COOKIE: &str = "muster_session";
 
@@ -54,16 +55,27 @@ pub fn router(b: Broker) -> Router {
         .route("/api/c/tasks", get(c_tasks))
         .route("/api/c/plans", post(c_plan))
         .route("/api/c/send", post(c_send))
+        .route("/forge/pulls/{n}", get(pull_page))
         .route_layer(middleware::from_fn_with_state(b.clone(), authenticate));
+    let setup = Router::new()
+        .route("/setup/github", get(setup::page))
+        .route("/setup/github/callback", get(setup::callback));
+    // No request-tracing layer here: `/git/{secret}/...` paths carry task secrets.
+    let git = match b.0.git.get() {
+        Some(proxy) => proxy.clone().router(),
+        None => Router::new().route("/git/{secret}/{*rest}", any(git_unavailable)),
+    };
+    let forge = b.0.forge.routes();
     Router::new()
         .merge(open)
         .merge(guarded)
+        .merge(setup)
         .layer(middleware::from_fn(csrf))
         .route("/worker", get(registry::worker_ws))
-        // Seam for the Git proxy (ADR-019): another module serves this later.
-        .route("/git/{secret}/{*rest}", any(git_not_yet))
         .fallback(web::static_file)
         .with_state(b)
+        .merge(git)
+        .merge(forge)
 }
 
 /// An API error: a status and a JSON [`ApiError`].
@@ -170,10 +182,10 @@ async fn authenticate(State(b): State<Broker>, mut req: Request, next: Next) -> 
     }
 }
 
-async fn git_not_yet() -> Fail {
+async fn git_unavailable() -> Fail {
     fail(
-        StatusCode::NOT_IMPLEMENTED,
-        "The Git proxy is not built yet",
+        StatusCode::SERVICE_UNAVAILABLE,
+        "The Git proxy is not running",
     )
 }
 
@@ -188,16 +200,44 @@ async fn me(State(b): State<Broker>, headers: HeaderMap) -> Json<Me> {
 
 async fn auth_start(State(b): State<Broker>) -> Redirect {
     let callback = format!("http://127.0.0.1:{}/api/auth/github/callback", b.port());
-    Redirect::to(&b.0.forge.sign_in_url(&callback))
+    let state = random_hex(16);
+    b.state().sign_in_states.add(state.clone());
+    Redirect::to(&b.0.forge.sign_in_url(&callback, &state))
 }
 
 #[derive(Deserialize)]
 struct Callback {
     code: Option<String>,
+    state: Option<String>,
+    installation_id: Option<String>,
 }
 
 async fn auth_callback(State(b): State<Broker>, Query(q): Query<Callback>) -> Response {
-    let user = match b.0.forge.sign_in(q.code.as_deref()).await {
+    // The callback must bring back a `state` this broker handed out (CSRF on sign-in).
+    let known = q
+        .state
+        .as_deref()
+        .is_some_and(|s| b.state().sign_in_states.take(s));
+    if !known {
+        b.record(
+            "unknown",
+            "auth.refused",
+            "sign-in",
+            "kept",
+            Some("auth.state"),
+        )
+        .await;
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "This sign-in was not started here. Start again from the website.",
+        )
+        .into_response();
+    }
+    let cb = SignIn {
+        code: q.code.as_deref(),
+        installation_id: q.installation_id.as_deref(),
+    };
+    let user = match b.0.forge.sign_in(cb).await {
         Ok(u) => u,
         Err(e) => return fail(StatusCode::UNAUTHORIZED, e.to_string()).into_response(),
     };
@@ -523,6 +563,7 @@ async fn task_stop(
     for (session, tx) in stops {
         let _ = tx.send(BrokerMsg::Stop { session }).await;
     }
+    b.end_git(&tid).await;
     b.save(db::TASK, &id, &task).await;
     b.record(actor(caller), "task.stop", &id, "kept", None)
         .await;
@@ -549,10 +590,19 @@ async fn task_merge(
             .filter(|p| !p.merged)
             .ok_or_else(|| fail(StatusCode::CONFLICT, "No open pull request"))?
     };
-    b.0.forge
-        .merge(&pr)
-        .await
-        .map_err(|e| fail(StatusCode::BAD_GATEWAY, e.to_string()))?;
+    let merged = b.0.forge.merge(&pr).await.map_err(|e| match e {
+        crate::forge::ForgeError::Conflict(m) => fail(StatusCode::CONFLICT, m),
+        e => fail(StatusCode::BAD_GATEWAY, e.to_string()),
+    })?;
+    if merged == Merged::OnForge {
+        // GitHub: the person merges on github.com; the task stays Ready.
+        b.record("You", "task.merge.on_forge", &id, "kept", None)
+            .await;
+        let task = b.state().tasks.get(&tid).cloned();
+        return task
+            .map(Json)
+            .ok_or_else(|| fail(StatusCode::NOT_FOUND, "No such task"));
+    }
     let task = {
         let mut st = b.state();
         let t = st
@@ -565,6 +615,7 @@ async fn task_merge(
         t.status = TaskStatus::Merged;
         t.clone()
     };
+    b.end_git(&tid).await;
     b.save(db::TASK, &id, &task).await;
     b.record("You", "task.merge", &id, "kept", None).await;
     b.live(Live::Task(task.clone()));
@@ -631,6 +682,28 @@ async fn session_control(
     b.record("You", action, &id, "kept", None).await;
     b.live(Live::Session(s.clone()));
     Ok(Json(s))
+}
+
+/// GET `/forge/pulls/{n}`: the fake forge's pull request page (plain text).
+async fn pull_page(State(b): State<Broker>, Path(n): Path<u64>) -> Response {
+    let st = b.state();
+    let Some(t) = st
+        .tasks
+        .values()
+        .find(|t| t.pull_request.as_ref().is_some_and(|p| p.number == n))
+    else {
+        return (StatusCode::NOT_FOUND, "No such pull request\n").into_response();
+    };
+    let merged = t.pull_request.as_ref().is_some_and(|p| p.merged);
+    let text = format!(
+        "Pull request #{n}: {}\n\n{} into main ({})\nTask {}: {}\n\nMerge it from the task on the website.\n",
+        t.title,
+        t.branch,
+        if merged { "merged" } else { "open" },
+        t.id,
+        t.goal
+    );
+    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response()
 }
 
 #[derive(Deserialize)]
