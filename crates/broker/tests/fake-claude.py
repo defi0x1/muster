@@ -89,6 +89,22 @@ if "plan ok" in prompt:
         {"title": "api", "goal": "do api", "worker": names[1], "reason": "role api",
          "owned_paths": ["api"]}]})
     answer = ("Refused: " if err else "Proposed: ") + text
+elif "plan e2e" in prompt:
+    # cargo xtask e2e: coder writes and asks reviewer (idle) for a review, tester needs an
+    # approval, the app's worker writes too. `log=<dir>` in the person's text: agent logs.
+    base = next((t[4:] for t in prompt.split() if t.startswith("log=")), "/tmp/muster-e2e")
+    workers, _ = call("list_workers", {})
+    names = [w["name"] for w in untrusted_json(workers)]
+    review = "please+review+send%3Dcoder%3AAPPROVE"
+    tasks = [
+        ("coder", "feature.txt", "write=feature.txt send=reviewer:%s" % review),
+        ("tester", "test-report.txt", "write=test-report.txt ask=website"),
+        ("app-worker", "app.txt", "write=app.txt"),
+    ]
+    text, err = call("propose_plan", {"summary": "feature, review, test", "tasks": [
+        {"title": "%s: %s" % (w, f), "goal": "%s log=%s/%s" % (g, base, w), "worker": w,
+         "reason": "e2e", "owned_paths": [f]} for (w, f, g) in tasks if w in names]})
+    answer = ("Refused: " if err else "Proposed: ") + text
 elif "plan bad" in prompt:
     text, err = call("propose_plan", {"summary": "overlap", "tasks": [
         {"title": "one", "goal": "g", "worker": "alpha", "reason": "r", "owned_paths": ["src"]},

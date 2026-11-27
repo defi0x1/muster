@@ -2,6 +2,8 @@
 //! docs/spec/SPEC.md ("Rust: workspace layout and rules") on the dependency graph.
 //! The clock and std::net half of rule 1 is enforced by clippy.toml in each pure crate.
 
+mod e2e;
+
 use cargo_metadata::{DependencyKind, Metadata, MetadataCommand, PackageId};
 use std::collections::{HashMap, HashSet};
 use std::process::ExitCode;
@@ -52,8 +54,9 @@ fn main() -> ExitCode {
         Some("check-boundaries") => check_boundaries(),
         Some("build") => build(),
         Some("app") => app(),
+        Some("e2e") => e2e::run(std::env::args().any(|a| a == "--no-build")),
         _ => {
-            eprintln!("usage: cargo xtask check-boundaries | build | app");
+            eprintln!("usage: cargo xtask check-boundaries | build | app | e2e [--no-build]");
             ExitCode::FAILURE
         }
     }

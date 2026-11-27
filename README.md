@@ -80,6 +80,19 @@ If a broker already runs on the same data folder, the app opens that one and lea
 Logs are in `<data folder>/logs/`. The app's own test: `cargo build -p muster && cargo test
 --manifest-path app/Cargo.toml` (macOS only). Design: ADR-027.
 
+## End-to-end check
+
+```sh
+cargo xtask e2e          # add --no-build to skip the build
+```
+
+It runs the owner's test script with no manual step:
+- The Mac app starts the broker and a worker, and three more workers run in terminal-like ptys.
+- Playwright drives the website in your installed Google Chrome, headless.
+- The agents and the communicator are scripted fakes.
+
+It prints a pass/fail table and the folder with screenshots and logs. macOS only.
+
 ## Where things are
 | Path | What |
 |---|---|

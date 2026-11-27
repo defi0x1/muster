@@ -43,12 +43,71 @@ menu bar has Open Muster, the status (port and workers), Start/Stop and Quit.
 - **Not checked:**
   - The first-run window and the menu bar by eye: this terminal has no screen recording
     permission.
-  - Starting a worker from the app in a live run.
+  - Starting a worker from the app with real Claude Code. It is checked with fake agents in
+    `cargo xtask e2e`.
   - The app in CI: it needs macOS and a window server.
 - **Accepted:**
   - If the app is killed instead of quit, its children keep running; the next launch reuses the
     broker.
   - GitHub sign-in happens inside the app window.
+
+## End-to-end run: `cargo xtask e2e`
+
+One command, no manual step, about 2 minutes with the build.
+- **Setup.** A fresh run folder in the temp directory. The macOS app (window hidden, its own
+  settings file) starts the broker and the worker `app-worker`. Three more workers (`coder`,
+  `reviewer`, `tester`) run `muster worker` in a pty each, like terminal tabs.
+- **Website.** Playwright drives it in the installed Google Chrome, headless (`web/e2e/`).
+  - Before confirming a pairing, it checks that the code on the website is the code in that
+    worker's terminal.
+  - Every page is checked for console errors and for words outside the spec's Vocabulary.
+- **End.** It quits the app with SIGTERM and closes the tabs with SIGHUP. Then nothing whose
+  command line names the run folder may still be running.
+- **Output.** Screenshots, logs and `results.md` go in the run folder, which is printed and is
+  outside the repository.
+
+**What is real and what is fake.**
+- **Real:** the app, the broker, the four worker processes and their ptys, pairing, the relay,
+  the audit log, the Git proxy, `git push` and the fake forge's merge, and the website.
+- **Fake:** the agents (`crates/worker/tests/fake_agent.py`) and the communicator
+  (`crates/broker/tests/fake-claude.py`). This makes a run repeatable and costs no quota. Real
+  Claude Code was used in runs 1 to 3 below.
+- **Not covered:** the app's window and menu bar. Playwright drives the website in Chrome, not
+  the app's webview, and this terminal cannot record the screen.
+
+Latest run (2026-11-27, after item 1 of the post-MVP batch):
+
+| Step | Result | Real or fake | Evidence |
+|---|---|---|---|
+| 0. Build: web UI, muster, the app | Pass | real | cargo xtask build + app |
+| A. The app starts the broker and its worker | Pass | real app (window hidden), real broker | broker on 127.0.0.1:7777, started by the app |
+| B. Three terminal tabs run `muster worker` | Pass | real workers in a pty | 3 tabs: coder, reviewer, tester |
+| 1. Landing page renders | Pass | real UI | shots/01-landing.png |
+| 2. Continue with GitHub, repository chosen | Pass | fake forge (no GitHub) | signed in, repository local/repo; shots/02-home.png |
+| 3. Workers pair: confirm the code on the website | Pass | real workers, 3 in a pty + 1 from the app | app-worker, coder, reviewer, tester; codes match the terminal for coder, reviewer, tester; first visible after 0.0 s |
+| 4. Workers page: cards and status words | Pass | real UI | shots/04-workers.png |
+| 5. Ask the communicator for a feature, a review and a test; approve the plan | Pass | fake communicator (scripted claude -p) | shots/05-plan.png |
+| 6. Three workers on their own branches at once | Pass | fake agents | 3 tasks, 3 branches, 3 sessions: muster/t-00d9f3, muster/t-28aed1, muster/t-f419a7 |
+| 7. Approve a permission request | Pass | fake agent asks (PermissionRequest hook) | shots/07-needs-you.png |
+| 8. One pull request per task | Pass | fake forge | app-worker: app.txt #1, coder: feature.txt #2, tester: test-report.txt #3 |
+| 9. Worker to worker: reviewer reviews coder's work | Pass | fake agents, real relay and audit | 2 peer.say in the audit log; reviewer woke for "Message from coder"; shots/09-graph.png |
+| 10. A push to main is refused | Pass | real git push with the coder task's own secret, real Git proxy | git push exit 1; audit: git.push.refused rule git.own-branch |
+| 11. Watch a session's live screen and take control | Pass | fake agent in a real pty | typed line reached the agent, control recorded; shots/11-take-control.png |
+| 12. Merge the pull requests | Pass | fake forge (real git merge) | 3 merged; shots/12-merged.png |
+| 13. Close a tab: the worker shows Offline, nothing hangs | Pass | real worker process | shots/13-offline.png |
+| 14. Message an offline worker with @: queued | Pass | real relay | shots/14-queued.png |
+| 15. Settings and the audit log render | Pass | real UI | shots/15-audit.png |
+| 16. No console errors on any page | Pass | real UI | none |
+| C. Quit the app: broker and its worker stop | Pass | real app | port 7777 closed, app worker gone |
+| D. No stray processes | Pass | real | nothing left whose command line names the run folder |
+
+Found by the run, and fixed:
+- **The app ignored SIGTERM.** Killing it (Activity Monitor, `kill`) left the broker and worker
+  running. SIGTERM and SIGINT now go through Quit.
+- **Short-session title.** The task a message starts was titled "Message from coder/t-…"; it now
+  names the worker.
+- **The graph said "GitHub" with the fake forge.** It now says "Local forge" unless the forge is
+  GitHub.
 
 ## Live run, step by step
 

@@ -11,9 +11,11 @@ The prompt (last argument) is a list of tokens that pick the behaviour:
   stubborn         ignore SIGTERM
   mcp              start the MCP server from --mcp-config, call tools/list, send and whoami
                    (with forged `from` and `session` arguments); log the answers to mcp.jsonl
-After the turn it sends Stop and then reads typed lines: each line is a new turn.
+  send=<to>:<text> send a peer message with the MCP send tool (text is URL-encoded, + for space)
+After the turn it sends Stop and then reads typed lines: each line is a new turn, and its
+write=, send= and pushmain tokens run too (cargo xtask e2e uses this for the review flow).
 """
-import json, os, select, signal, subprocess, sys, threading, time, tty
+import json, os, select, signal, subprocess, sys, threading, time, tty, urllib.parse
 
 args = sys.argv[1:]
 settings = args[args.index("--settings") + 1]
@@ -23,6 +25,8 @@ for t in prompt.split():
     k, _, v = t.partition("=")
     opts[k] = v
 log = opts.get("log")
+if log:
+    os.makedirs(log, exist_ok=True)
 hooks = json.load(open(settings))["hooks"]
 cwd = os.getcwd()
 lock = threading.Lock()
@@ -157,6 +161,37 @@ if "mcp" in opts:
     run_mcp()
 
 
+def mcp_send(to, text):
+    cfg = json.load(open(args[args.index("--mcp-config") + 1]))["mcpServers"]["muster"]
+    p = subprocess.Popen([cfg["command"]] + cfg["args"], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, text=True)
+    reqs = [
+        {"jsonrpc": "2.0", "id": 0, "method": "initialize",
+         "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                    "clientInfo": {"name": "fake", "version": "0"}}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+         "params": {"name": "send", "arguments": {"to": to, "text": text}}},
+    ]
+    for r in reqs:
+        p.stdin.write(json.dumps(r) + "\n")
+        p.stdin.flush()
+        if "id" in r:
+            answer = json.loads(p.stdout.readline())
+    p.stdin.close()
+    p.wait()
+    logw("sent.jsonl", {"to": to, "text": text, "answer": answer})
+
+
+def tokens(text):
+    """send= in a prompt or a typed line."""
+    for t in text.split():
+        k, _, v = t.partition("=")
+        if k == "send" and ":" in v:
+            to, _, body = v.partition(":")
+            mcp_send(to, urllib.parse.unquote_plus(body))
+
+
 def do_write(name, ask, tool_use_id):
     tool_input = {"file_path": os.path.join(cwd, name), "content": "hi\n"}
     run_hook("PreToolUse", {"tool_name": "Write", "tool_input": tool_input, "tool_use_id": tool_use_id})
@@ -206,6 +241,7 @@ def do_write(name, ask, tool_use_id):
     return True
 
 
+tokens(prompt)
 turn_ok = True
 if "write" in opts:
     turn_ok = do_write(opts["write"], opts.get("ask"), "toolu_01")
@@ -226,6 +262,8 @@ while True:
         n += 1
         if text.startswith("write="):
             do_write(text[6:].strip(), None, "toolu_%02d" % n)
+        else:
+            tokens(text)
         run_hook("Stop", {"last_assistant_message": "ok: " + text, "background_tasks": []})
     else:
         line += b
