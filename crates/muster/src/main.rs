@@ -131,6 +131,8 @@ async fn broker(
     tokio::fs::create_dir_all(&data)
         .await
         .with_context(|| format!("creating {}", data.display()))?;
+    // Held until the broker exits: one broker per data folder.
+    let mut lock = lock_data(&data)?;
     let mut config = muster_broker::Config::new(data.clone());
     config.vault_key = if cfg!(target_os = "macos") && !vault_key_file {
         muster_broker::VaultKey::Keychain
@@ -159,10 +161,85 @@ async fn broker(
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("binding {addr}"))?;
-    broker
-        .serve(listener, async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+    write_port(&mut lock, port)?;
+    broker.serve(listener, shutdown_signal()).await?;
     Ok(())
+}
+
+/// Ctrl-C in a terminal, or SIGTERM from the macOS app's stop path.
+async fn shutdown_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+    match signal(SignalKind::terminate()) {
+        Ok(mut term) => {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+        }
+        Err(_) => {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+}
+
+const LOCK: &str = "broker.lock";
+
+/// Take the data folder's lock, or say which port the broker that holds it serves.
+fn lock_data(data: &std::path::Path) -> anyhow::Result<std::fs::File> {
+    let path = data.join(LOCK);
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            let port = std::fs::read_to_string(&path).unwrap_or_default();
+            let port = port.trim();
+            if port.is_empty() {
+                anyhow::bail!("Muster is already running for {}.", data.display())
+            }
+            anyhow::bail!(
+                "Muster is already running on {port} for {}: open http://127.0.0.1:{port}",
+                data.display()
+            )
+        }
+        Err(std::fs::TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("locking {}", path.display()))
+        }
+    }
+}
+
+/// The lock file says the port, for a second broker's message and for the macOS app.
+fn write_port(lock: &mut std::fs::File, port: u16) -> anyhow::Result<()> {
+    use std::io::{Seek, Write};
+    lock.set_len(0)?;
+    lock.seek(std::io::SeekFrom::Start(0))?;
+    write!(lock, "{port}")?;
+    lock.flush()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_broker_on_the_same_data_folder_is_refused_with_the_port() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("muster-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let mut first = lock_data(&dir)?;
+        write_port(&mut first, 7788)?;
+        let Err(e) = lock_data(&dir) else {
+            anyhow::bail!("the second lock was granted");
+        };
+        assert!(e.to_string().contains("already running on 7788"), "{e}");
+        drop(first);
+        lock_data(&dir)?;
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
 }

@@ -32,6 +32,7 @@ const COOKIE: &str = "muster_session";
 
 pub fn router(b: Broker) -> Router {
     let open = Router::new()
+        .route("/api/health", get(health))
         .route("/api/me", get(me))
         .route("/api/auth/github", get(auth_start))
         .route("/api/auth/github/callback", get(auth_callback));
@@ -313,6 +314,13 @@ async fn auth_callback(State(b): State<Broker>, Query(q): Query<Callback>) -> Re
         res.headers_mut().insert(header::SET_COOKIE, v);
     }
     res
+}
+
+/// For the macOS app's menu bar: the broker answers, and how many workers are connected.
+/// No sign-in: it carries counts only, never names or ids.
+async fn health(State(b): State<Broker>) -> Json<serde_json::Value> {
+    let workers = b.state().conns.len();
+    Json(serde_json::json!({ "ok": true, "workers": workers }))
 }
 
 async fn snapshot(State(b): State<Broker>) -> Json<Snapshot> {

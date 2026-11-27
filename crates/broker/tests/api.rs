@@ -426,3 +426,13 @@ async fn approvals_asked_are_counted_per_task_in_the_audit() {
         Some(format!("task={task} approvals=2").as_str())
     );
 }
+
+#[tokio::test]
+async fn health_answers_without_sign_in_with_counts_only() {
+    let tb = common::start().await;
+    let _a = tb.pair("alpha").await;
+    let (code, _, body) = tb.http("GET", "/api/health", &[], "").await;
+    assert_eq!(code, 200);
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v, serde_json::json!({ "ok": true, "workers": 1 }));
+}
