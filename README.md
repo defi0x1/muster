@@ -51,6 +51,10 @@ shows on the graph, and you can ask the communicator on the right for a task.
 To use a real GitHub repository, follow `docs/SETUP.md`. What works and what does not:
 `docs/MVP-STATUS.md`.
 
+**Watch a session from another terminal** on the worker's computer: `muster attach <session>`
+(the session id is on the website). Ctrl-] then `d` detaches. Ctrl-] then `c` takes control
+after a confirmation; typing then reaches the agent and is recorded.
+
 ### If something goes wrong
 
 - **`binding 127.0.0.1:7777` fails:** another program uses the port. `lsof -i :7777`, or run

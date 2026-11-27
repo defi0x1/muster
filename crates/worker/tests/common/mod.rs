@@ -348,6 +348,8 @@ impl Worker {
         cmd.args(["worker", "--broker", broker, "--folder"])
             .arg(folder)
             .args(extra)
+            // `muster attach` sockets go next to the fixture, never in ~/.muster.
+            .env("MUSTER_ATTACH_DIR", attach_dir(folder))
             .envs(env.iter().copied())
             .env("MUSTER_AGENT_CMD", agent_cmd)
             .env("CLAUDE_CODE_FOO", "leak")
@@ -416,4 +418,9 @@ pub fn read_jsonl(p: &Path) -> Vec<serde_json::Value> {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect()
+}
+
+/// Where a worker in `folder` listens for `muster attach` in tests.
+pub fn attach_dir(folder: &Path) -> PathBuf {
+    folder.parent().unwrap_or(folder).join("attach")
 }

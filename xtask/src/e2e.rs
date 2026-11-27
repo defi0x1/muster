@@ -139,7 +139,9 @@ pub fn run(no_build: bool) -> ExitCode {
     let mut tabs: Vec<(String, Child)> = Vec::new();
     for w in ["coder", "reviewer", "tester"] {
         let mut cmd = Command::new("script");
+        // -F: flush the transcript at once, so the pairing code is readable when it shows.
         cmd.arg("-q")
+            .arg("-F")
             .arg(dir.join(format!("logs/{w}.tty")))
             .arg(&muster)
             .arg("worker")
@@ -188,6 +190,7 @@ pub fn run(no_build: bool) -> ExitCode {
         .env("MUSTER_URL", format!("http://127.0.0.1:{port}"))
         .env("E2E_DIR", &dir)
         .env("E2E_TESTER_PID", tester.to_string())
+        .env("MUSTER_BIN", &muster)
         .status();
     let web_rows = std::fs::read_to_string(dir.join("results.json")).unwrap_or_default();
     match serde_json::from_str::<Vec<serde_json::Value>>(&web_rows) {

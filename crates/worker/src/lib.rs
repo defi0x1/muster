@@ -3,6 +3,7 @@
 //! `muster worker` ([`run`]) runs in a terminal tab inside a folder. `muster hook` ([`hook_main`])
 //! is the command hook the agent runs; it forwards each event to the worker's session socket.
 
+mod attach;
 mod conn;
 mod error;
 mod events;
@@ -30,6 +31,7 @@ use muster_proto::worker::{BrokerMsg, Outcome, WorkerMsg};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 
+pub use attach::attach;
 pub use hook::{HookArgs, hook_main};
 pub use mcp::{McpArgs, McpError, serve_session};
 
@@ -117,7 +119,16 @@ pub async fn run(args: Args) -> anyhow::Result<()> {
         git_lock: tokio::sync::Mutex::new(()),
         ended: ended_tx,
         live,
+        attach: Arc::new(attach::Hub::default()),
     });
+    // `muster attach <session>` from another terminal on this computer.
+    let _attach = match attach::serve(ctx.attach.clone(), ctx.outbox.clone()) {
+        Ok(l) => Some(l),
+        Err(e) => {
+            tracing::warn!(error = %e, "muster attach is not available");
+            None
+        }
+    };
 
     // Keys from the tab, on a plain thread (stdin reads block).
     let (key_tx, mut key_rx) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -153,7 +164,10 @@ pub async fn run(args: Args) -> anyhow::Result<()> {
                 Some(k) => if on_keys(&ctx, &mut sessions, args.slots, &k) { break },
                 None => keys_open = false,
             },
-            Some(id) = ended_rx.recv() => { sessions.remove(&id); }
+            Some(id) = ended_rx.recv() => {
+                sessions.remove(&id);
+                ctx.attach.remove(&id);
+            }
             _ = winch.recv() => {
                 if let (Some(id), Some((cols, rows))) = (tab.attached(), os::tab_size())
                     && let Some(h) = sessions.get(&id)
@@ -177,6 +191,7 @@ pub async fn run(args: Args) -> anyhow::Result<()> {
             match ended_rx.recv().await {
                 Some(id) => {
                     sessions.remove(&id);
+                    ctx.attach.remove(&id);
                 }
                 None => break,
             }
@@ -248,6 +263,8 @@ fn spawn_session(ctx: &Arc<Ctx>, sessions: &mut HashMap<SessionId, Handle>, spec
     let screen = session::new_screen(spec.size.0, spec.size.1);
     // Listed in the tab now, so the tab can attach to it at once.
     ctx.tab.upsert(&spec.id, &spec.title, "starting", &screen);
+    ctx.attach
+        .add(&spec.id, &spec.title, tx.clone(), screen.clone());
     sessions.insert(spec.id.clone(), Handle { cmd: tx });
     tokio::spawn(session::start(ctx.clone(), spec, rx, screen));
 }

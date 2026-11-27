@@ -592,3 +592,40 @@ async fn audit_for_one_task_has_its_sessions_and_approvals_only() {
         "oldest first"
     );
 }
+
+#[tokio::test]
+async fn control_from_attach_is_recorded_like_the_website() {
+    let tb = common::start().await;
+    let mut a = tb.pair("alpha").await;
+    let s = tb.start_session(&mut a, "src").await;
+    a.send(&WorkerMsg::AttachControl {
+        session: s.clone(),
+        taken: true,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        tb.snapshot()
+            .await
+            .sessions
+            .iter()
+            .any(|x| x.id == s && x.controlled)
+    );
+    a.send(&WorkerMsg::AttachControl {
+        session: s.clone(),
+        taken: false,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(!tb.snapshot().await.sessions.iter().any(|x| x.controlled));
+    let audit = tb.audit().await;
+    let take = audit
+        .iter()
+        .find(|e| e.action == "session.control.take")
+        .unwrap();
+    assert_eq!(
+        (take.target.as_str(), take.detail.as_deref()),
+        (s.0.as_str(), Some("from=attach"))
+    );
+    assert_eq!(tb.audited("session.control.release", &s.0).await, 1);
+}

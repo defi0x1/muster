@@ -4,7 +4,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import type { Snapshot } from "../src/gen/Snapshot";
 import type { AuditEvent } from "../src/gen/AuditEvent";
 
@@ -230,6 +230,49 @@ test("owner test script", async ({ page }) => {
     const recorded = (await audit(page)).some((e) => e.action.startsWith("session.control"));
     if (!recorded) throw new Error("taking control is not in the audit log");
     return `typed line reached the agent, control recorded; ${sh}`;
+  });
+
+  await step(page, "11c. `muster attach` in a terminal: watch, take control, type, detach", "real CLI in a pty (script), fake agent", async () => {
+    const s = await snapshot(page);
+    const coder = s.tasks.find((t) => t.title.startsWith("coder"));
+    const session = s.sessions.find((x) => x.task === coder?.id && x.state !== "ended");
+    if (!session) throw new Error("no live coder session");
+    const tty = path.join(dir, "logs", "attach.tty");
+    const muster = process.env.MUSTER_BIN ?? "muster";
+    // script needs an anonymous pipe as its keyboard (macOS treats Node's socket and a FIFO
+    // alike and refuses both), so keys go FIFO -> cat -> pipe.
+    const fifo = path.join(dir, "attach.keys");
+    execFileSync("mkfifo", [fifo]);
+    // Its output goes to a file too: script refuses sockets on either side.
+    const out = path.join(dir, "logs", "attach.out");
+    const p = spawn("sh", ["-c", 'cat "$3" | script -q -F "$0" "$1" attach "$2" > "$4" 2>&1', tty, muster, session.id, fifo, out], { stdio: "ignore" });
+    const keys = fs.openSync(fifo, "w");
+    const type = (t: string) => fs.writeSync(keys, t);
+    const screen = () => (fs.existsSync(tty) ? fs.readFileSync(tty, "utf8") : "");
+    const typed = () => lines(path.join(agents, "coder", "typed.jsonl")).filter((l) => l.includes("from-attach")).length;
+    try {
+      await until("the session's screen in the terminal", 15_000, async () => screen().includes("fake agent ready"));
+      type("from-watching\r");
+      await new Promise((r) => setTimeout(r, 500));
+      if (lines(path.join(agents, "coder", "typed.jsonl")).some((l) => l.includes("from-watching"))) throw new Error("typing reached the agent without control");
+      type("\x1d");
+      await until("the menu", 5_000, async () => screen().includes("c take control"));
+      type("c");
+      await until("the confirmation", 5_000, async () => screen().includes("recorded in the audit log"));
+      type("y");
+      await until("control in the audit log", 10_000, async () => (await audit(page)).some((e) => e.action === "session.control.take" && e.detail === "from=attach"));
+      type("from-attach\r");
+      await until("typed line reached the agent", 10_000, async () => typed() > 0);
+      type("\x1d");
+      await until("the control menu", 5_000, async () => screen().includes("c give back control"));
+      type("d");
+      await until("detached", 10_000, async () => screen().includes(`Detached from ${session.id}`));
+      await until("control given back", 10_000, async () => (await audit(page)).some((e) => e.action === "session.control.release" && e.detail === "from=attach"));
+    } finally {
+      fs.closeSync(keys);
+      p.kill("SIGHUP");
+    }
+    return `${session.id}: watched, typing refused until control, line reached the agent, take and release audited (logs/attach.tty)`;
   });
 
   await step(page, "11b. Pause and resume a task", "fake agent, real SIGSTOP/SIGCONT on the worker", async () => {

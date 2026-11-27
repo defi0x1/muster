@@ -115,6 +115,8 @@ pub struct Ctx {
     pub git_lock: tokio::sync::Mutex<()>,
     pub ended: mpsc::UnboundedSender<SessionId>,
     pub live: LiveSessions,
+    /// Sessions for `muster attach`.
+    pub attach: Arc<crate::attach::Hub>,
 }
 
 impl Ctx {
@@ -623,6 +625,7 @@ fn read_pty(
             send_screen(&ctx.outbox, id, data);
         }
         ctx.tab.output(id, data);
+        ctx.attach.output(id, data);
     }
 }
 

@@ -35,7 +35,8 @@ fn session_of(msg: &WorkerMsg) -> Option<&SessionId> {
         | WorkerMsg::OwnedPaths { session, .. }
         | WorkerMsg::Say { session, .. }
         | WorkerMsg::Pushed { session, .. }
-        | WorkerMsg::SessionEnded { session, .. } => Some(session),
+        | WorkerMsg::SessionEnded { session, .. }
+        | WorkerMsg::AttachControl { session, .. } => Some(session),
     }
 }
 
@@ -91,6 +92,25 @@ impl Broker {
                     session,
                     step: event,
                 });
+            }
+            WorkerMsg::AttachControl { session, taken } => {
+                let s = {
+                    let mut st = self.state();
+                    st.sessions.get_mut(&session).map(|s| {
+                        s.info.controlled = taken;
+                        s.info.clone()
+                    })
+                };
+                let action = if taken {
+                    "session.control.take"
+                } else {
+                    "session.control.release"
+                };
+                self.record_detail(&worker.0, action, &session.0, "from=attach".into())
+                    .await;
+                if let Some(s) = s {
+                    self.live(Live::Session(s));
+                }
             }
             WorkerMsg::Screen { session, data } => {
                 let bytes = match B64.decode(&data) {

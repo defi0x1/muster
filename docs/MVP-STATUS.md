@@ -140,7 +140,28 @@ Seen while building it, not fixed:
 - "Agent login" shows the worker's setting ("through the broker"), even while stage 2 is off and
   the Mac's own login is used.
 
+**`muster attach <session>` (item 5).**
+- **What it does:** in any terminal on the worker's computer, it shows that session's live
+  screen.
+- **Keys:** Ctrl-] opens a one-line menu: `d` detaches, and `c` takes control or gives it back.
+  Taking control asks to confirm, then typing reaches the agent. The spec left the detach key
+  open; Ctrl-] matches the tab, and Ctrl-T would clash with Claude Code.
+- **Recording:** taking and giving back control reach the broker as `session.control.take` and
+  `session.control.release`, with `from=attach`, and the website shows the session as
+  controlled.
+- **How it connects:** each worker listens on `~/.muster/attach/<pid>.sock`. The folder is 0700
+  and the socket 0600, so only the same user can connect. The socket is removed when the worker
+  exits. Watching sends no keys.
+- **Tests:**
+  - A worker test covers the protocol: an unknown session is refused, keys are ignored until
+    control is taken, and closing gives control back.
+  - A broker test covers the audit lines.
+  - The e2e step 11c runs the real command in a pty, takes control, types a line that reaches
+    the agent, and detaches.
+
 Found by the run, and fixed:
+- **The pairing step waited about 28 s** for `script` to flush its transcript; the tabs now run
+  `script -F`.
 - **The app ignored SIGTERM.** Killing it (Activity Monitor, `kill`) left the broker and worker
   running. SIGTERM and SIGINT now go through Quit.
 - **Short-session title.** The task a message starts was titled "Message from coder/t-…"; it now
@@ -254,7 +275,6 @@ All of these were decided by agentics-70 for the owner, and are recorded in the 
 - **Codex.** Not installed on this Mac, so it is untested. Only the Claude driver exists.
 - **Out for now (spec):** QUIC and the TCP 443 fallback, Linux and Windows, the shared storage layer, sandbox hardening, several people, a cloud broker, a web IDE, passkeys.
 - **Mac app.** Signing, notarization, auto-start at login, auto-update, and Windows and Linux apps are not built. More than one worker from the app is not built either; run more with `muster worker` in a terminal.
-- **`muster attach <session>`.** Not built. The tab shows its sessions; switch between them with Ctrl-].
 - **Website.** The command palette is not built. The Files task tab is not built either (no storage layer yet).
 - **Steps and sessions are kept in memory**, so a broker restart signs the person out. Tasks, plans, approvals and the audit log are on disk.
 

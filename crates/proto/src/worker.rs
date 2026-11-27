@@ -79,6 +79,9 @@ pub enum WorkerMsg {
         session: SessionId,
         outcome: Outcome,
     },
+    /// `muster attach` on the worker's computer took (or gave back) control of the session:
+    /// typing from there reaches the agent. Recorded like Take control on the website (F-9).
+    AttachControl { session: SessionId, taken: bool },
 }
 
 /// Broker to worker.

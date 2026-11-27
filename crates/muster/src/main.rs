@@ -53,6 +53,12 @@ enum Command {
     },
     /// Run a worker in this terminal tab, for the current folder.
     Worker(muster_worker::Args),
+    /// Watch a session's live screen from a terminal on its worker's computer. Ctrl-] for options:
+    /// detach, or take control (typing then reaches the agent and is recorded).
+    Attach {
+        /// The session id, as the website shows it (s-…).
+        session: String,
+    },
     /// Check this Mac before the first run: claude, git, the port, the data and worker folders.
     Doctor(doctor::Args),
     /// Agent hook: forwards one event to the worker. Started by the agent, never by hand.
@@ -102,6 +108,7 @@ async fn main() -> anyhow::Result<()> {
         }
         // The worker writes its own log file; the tab is in raw mode.
         Command::Worker(args) => muster_worker::run(args).await,
+        Command::Attach { session } => muster_worker::attach(session).await,
         Command::Doctor(args) => {
             if !doctor::run(args) {
                 std::process::exit(1);

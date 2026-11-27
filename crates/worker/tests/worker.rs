@@ -1126,3 +1126,104 @@ async fn pause_stops_the_agent_group_and_stop_still_works() {
     assert!(!alive(agent));
     w.shutdown().await;
 }
+
+#[tokio::test]
+async fn attach_watches_and_types_only_after_taking_control() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+    let fx = Fixture::new();
+    let mut b = FakeBroker::start(0, false).await;
+    let w = Worker::spawn(&fx.folder, &b.url(), &[], &fake_agent_cmd());
+    b.wait_for("proof", is_welcomed).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let log = fx.log("attach");
+    b.send(fx.start("s-att", "t-att", &format!("log={}", log.display())));
+    wait_file(&log.join("pid")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let dir = common::attach_dir(&fx.folder);
+    let sock = std::fs::read_dir(&dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+
+    // An unknown session is refused.
+    let mut s = tokio::net::UnixStream::connect(&sock).await.unwrap();
+    s.write_all(b"{\"session\":\"s-nope\"}\n").await.unwrap();
+    let mut line = String::new();
+    tokio::io::BufReader::new(&mut s)
+        .read_line(&mut line)
+        .await
+        .unwrap();
+    assert_eq!(line.trim(), "{\"ok\":false}");
+
+    let s = tokio::net::UnixStream::connect(&sock).await.unwrap();
+    let (r, mut wr) = s.into_split();
+    let mut r = tokio::io::BufReader::new(r);
+    wr.write_all(b"{\"session\":\"s-att\"}\n").await.unwrap();
+    let mut line = String::new();
+    r.read_line(&mut line).await.unwrap();
+    assert!(line.contains("\"ok\":true"), "{line}");
+    // The screen as it is now arrives first.
+    let mut seen = Vec::new();
+    let mut buf = [0u8; 4096];
+    while !String::from_utf8_lossy(&seen).contains("fake agent ready") {
+        let n = tokio::time::timeout(Duration::from_secs(5), r.read(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(n > 0);
+        seen.extend_from_slice(&buf[..n]);
+    }
+
+    let keys = |t: &str| {
+        use base64::Engine;
+        format!(
+            "{{\"keys\":\"{}\"}}\n",
+            base64::engine::general_purpose::STANDARD.encode(t)
+        )
+    };
+    // Watching only: typing goes nowhere.
+    wr.write_all(keys("watching\r").as_bytes()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(read_jsonl(&log.join("typed.jsonl")).is_empty());
+
+    wr.write_all(b"{\"take\":true}\n").await.unwrap();
+    b.wait_for(
+        "take",
+        |m| matches!(m, WorkerMsg::AttachControl { taken: true, session } if session.0 == "s-att"),
+    )
+    .await;
+    wr.write_all(keys("from-attach\r").as_bytes())
+        .await
+        .unwrap();
+    for _ in 0..50 {
+        if !read_jsonl(&log.join("typed.jsonl")).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        read_jsonl(&log.join("typed.jsonl")),
+        [serde_json::json!("from-attach")]
+    );
+
+    // Closing the attach gives control back.
+    drop(wr);
+    drop(r);
+    b.wait_for("release", |m| {
+        matches!(m, WorkerMsg::AttachControl { taken: false, .. })
+    })
+    .await;
+    w.shutdown().await;
+    assert!(
+        std::fs::read_dir(&dir).unwrap().next().is_none(),
+        "socket left"
+    );
+}
