@@ -747,7 +747,8 @@ impl Broker {
     async fn start_message_session(&self, worker: WorkerId, from: &str) {
         self.add_task(Task {
             id: TaskId(String::new()),
-            title: format!("Message from {from}"),
+            // A peer's `from` is `worker/task`; the title names the worker.
+            title: format!("Message from {}", from.split('/').next().unwrap_or(from)),
             goal: "A message for you follows. Act on it and reply with the send tool. \
                    This task owns no files."
                 .into(),
