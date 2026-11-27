@@ -648,19 +648,36 @@ async fn task_stop(
 ) -> Res<Task> {
     b.allow(caller, Action::StopTask, &id).await?;
     let tid = TaskId(id.clone());
-    let (task, stops) = {
+    let task = {
+        let mut st = b.state();
+        let task = set_task_status(&mut st, &tid, TaskStatus::Stopped)
+            .ok_or_else(|| fail(StatusCode::NOT_FOUND, "No such task"))?;
+        st.paused_by_person.remove(&tid);
+        task
+    };
+    end_sessions(&b, &tid).await;
+    b.revoke_leases(crate::lease::Which::Task(&tid), "task.stop")
+        .await;
+    b.end_git(&tid).await;
+    b.save(db::TASK, &id, &task).await;
+    b.record(actor(caller), "task.stop", &id, "kept", None)
+        .await;
+    b.live(Live::Task(task.clone()));
+    b.start_queued().await;
+    Ok(Json(task))
+}
+
+/// End the task's live sessions: each ends and is unbound here, so its worker's later frames
+/// (SessionStarted, Pushed, approvals) are refused and audited; the worker stops the agent.
+async fn end_sessions(b: &Broker, tid: &TaskId) {
+    let stops = {
         let mut st = b.state();
         let sessions: Vec<SessionId> = st
             .sessions
             .values()
-            .filter(|s| s.info.task.as_ref() == Some(&tid) && s.info.state != SessionState::Ended)
+            .filter(|s| s.info.task.as_ref() == Some(tid) && s.info.state != SessionState::Ended)
             .map(|s| s.info.id.clone())
             .collect();
-        let task = set_task_status(&mut st, &tid, TaskStatus::Stopped)
-            .ok_or_else(|| fail(StatusCode::NOT_FOUND, "No such task"))?;
-        st.paused_by_person.remove(&tid);
-        // The stop holds: each session ends and is unbound here, so its worker's later frames
-        // (SessionStarted, Pushed, approvals) are refused and audited.
         let mut stops = Vec::new();
         for s in sessions {
             let tx = st.session_tx(&s);
@@ -671,7 +688,7 @@ async fn task_stop(
             }
             stops.push((s, tx, info));
         }
-        (task, stops)
+        stops
     };
     let mut workers = Vec::new();
     for (session, tx, info) in stops {
@@ -689,15 +706,6 @@ async fn task_stop(
             b.live(Live::Worker(w));
         }
     }
-    b.revoke_leases(crate::lease::Which::Task(&tid), "task.stop")
-        .await;
-    b.end_git(&tid).await;
-    b.save(db::TASK, &id, &task).await;
-    b.record(actor(caller), "task.stop", &id, "kept", None)
-        .await;
-    b.live(Live::Task(task.clone()));
-    b.start_queued().await;
-    Ok(Json(task))
 }
 
 /// A failed or stopped task starts again as a new task: the same goal, plan, worker and owned
@@ -893,6 +901,8 @@ async fn task_merge(
         t.status = TaskStatus::Merged;
         t.clone()
     };
+    // Merged is done: its sessions end, so nothing shows Working for it.
+    end_sessions(&b, &tid).await;
     b.revoke_leases(crate::lease::Which::Task(&tid), "task.merge")
         .await;
     b.end_git(&tid).await;

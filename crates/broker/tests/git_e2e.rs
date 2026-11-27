@@ -160,6 +160,19 @@ async fn a_task_runs_to_a_merged_pull_request() {
     let merged: Task = serde_json::from_str(&body).unwrap();
     assert_eq!(merged.status, TaskStatus::Merged);
     assert!(merged.pull_request.unwrap().merged);
+    // Merged is done: the worker stops the session, and it no longer shows Working.
+    loop {
+        match w.next().await {
+            BrokerMsg::Stop { session } => {
+                assert_eq!(session, start.session);
+                break;
+            }
+            _ => continue,
+        }
+    }
+    let snap = tb.snapshot().await;
+    let s = snap.sessions.iter().find(|s| s.id == start.session).unwrap();
+    assert_eq!(s.state, muster_proto::api::SessionState::Ended);
     assert_eq!(
         ok(&repo, &["show", "main:hello.txt"]).await,
         "hello from the task"
