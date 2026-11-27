@@ -51,6 +51,20 @@ const ALLOW_BASH: &[&str] = &[
 /// Bash commands the agent may never run: Muster pushes and talks to GitHub, not the agent.
 const DENY_BASH: &[&str] = &["gh", "git push", "git remote", "git config"];
 
+/// Git options that read or write outside the worktree or run a program, in any git command.
+/// A `*` in a Bash rule matches any text, spaces included, and may stand at the start, in the
+/// middle or at the end; `Bash(git * main)` matches `git -c core.fsmonitor=<script> diff main`
+/// (code.claude.com/docs/en/permissions, "Wildcard patterns").
+const DENY_GIT_OPTIONS: &[&str] = &[
+    "Bash(git * --no-index*)",
+    "Bash(git * --output*)",
+    "Bash(git -c *)",
+    "Bash(git * -c *)",
+    "Bash(git * --exec-path*)",
+    "Bash(git * --upload-pack*)",
+    "Bash(git * --template*)",
+];
+
 /// Home folders the agent may never read or edit (credentials, other tools' config, Muster).
 const DENY_HOME: &[&str] = &[
     "~/.ssh/**",
@@ -233,6 +247,7 @@ pub fn permissions(muster_dir: &Path) -> Value {
     // No `:*`: a rule without it matches that exact command only.
     let allow: Vec<String> = ALLOW_BASH.iter().map(|c| format!("Bash({c})")).collect();
     let mut deny: Vec<String> = DENY_BASH.iter().map(|c| format!("Bash({c}:*)")).collect();
+    deny.extend(DENY_GIT_OPTIONS.iter().map(|r| r.to_string()));
     // `//` starts an absolute path in a rule.
     let abs = |p: &Path| format!("/{}", p.to_string_lossy());
     let mut paths: Vec<String> = DENY_HOME.iter().map(|p| p.to_string()).collect();
@@ -1279,6 +1294,13 @@ mod tests {
             "Bash(git push:*)",
             "Bash(git remote:*)",
             "Bash(git config:*)",
+            "Bash(git * --no-index*)",
+            "Bash(git * --output*)",
+            "Bash(git -c *)",
+            "Bash(git * -c *)",
+            "Bash(git * --exec-path*)",
+            "Bash(git * --upload-pack*)",
+            "Bash(git * --template*)",
         ]
         .map(String::from)
         .to_vec();

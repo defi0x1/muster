@@ -33,7 +33,8 @@ pub struct Decision {
     pub rule: &'static str,
 }
 
-/// An API call. The communicator is denied by default: only reads, chat and stopping a task.
+/// An API call. The communicator's token works on its own tools (`/api/c/...`) only; the
+/// broker also refuses it on every other route before any handler runs.
 pub fn api(caller: Caller, action: Action) -> Decision {
     match (caller, action) {
         (Caller::Person, Action::CommunicatorTool) => Decision {
@@ -44,20 +45,19 @@ pub fn api(caller: Caller, action: Action) -> Decision {
             allow: true,
             rule: "person.signed-in",
         },
-        (Caller::Communicator, Action::Read | Action::Say | Action::StopTask) => Decision {
-            allow: true,
-            rule: "communicator.read-and-say",
-        },
         (Caller::Communicator, Action::CommunicatorTool) => Decision {
             allow: true,
             rule: "communicator.tools",
         },
         (Caller::Communicator, _) => Decision {
             allow: false,
-            rule: "communicator.no-decisions",
+            rule: TOOLS_ONLY,
         },
     }
 }
+
+/// The rule that refuses the communicator's token outside `/api/c/...`.
+pub const TOOLS_ONLY: &str = "communicator.tools-only";
 
 /// A call from one session to another worker, session or the communicator. All workers belong
 /// to the one person in Alpha, so calls are open by default (ADR-021); the broker still sets
@@ -83,11 +83,13 @@ mod tests {
             Action::WorkerSettings,
             Action::Control,
             Action::Vault,
+            Action::Read,
+            Action::Say,
+            Action::StopTask,
         ] {
             assert!(!api(Caller::Communicator, a).allow, "{a:?}");
             assert!(api(Caller::Person, a).allow, "{a:?}");
         }
-        assert!(api(Caller::Communicator, Action::Read).allow);
         assert!(api(Caller::Communicator, Action::CommunicatorTool).allow);
         assert!(!api(Caller::Person, Action::CommunicatorTool).allow);
     }

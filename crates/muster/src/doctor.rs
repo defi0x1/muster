@@ -158,7 +158,12 @@ fn answers_as_muster(addr: SocketAddr, wait: Duration) -> std::io::Result<bool> 
     let mut s = TcpStream::connect_timeout(&addr, wait)?;
     s.set_read_timeout(Some(wait))?;
     s.set_write_timeout(Some(wait))?;
-    s.write_all(b"GET /api/me HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?;
+    // The broker serves only `Host: 127.0.0.1:<port>` (DNS-rebinding check).
+    let req = format!(
+        "GET /api/me HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+        addr.port()
+    );
+    s.write_all(req.as_bytes())?;
     let mut body = Vec::new();
     s.take(64 * 1024).read_to_end(&mut body)?;
     let text = String::from_utf8_lossy(&body);

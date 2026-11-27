@@ -270,16 +270,19 @@ impl Broker {
         self.live(Live::PairingGone { id: id.into() });
         let mut rec = p.rec;
         let wid = {
-            let st = self.state();
-            loop {
+            let mut st = self.state();
+            let wid = loop {
                 let id = WorkerId(new_id("w"));
                 if !st.workers.contains_key(&id) {
                     break id;
                 }
-            }
+            };
+            // Names are unique and never look like an id, so `resolve` cannot be shadowed.
+            rec.worker.name = st.unique_worker_name(&rec.worker.name);
+            rec.worker.id = wid.clone();
+            st.workers.insert(wid.clone(), rec.clone());
+            wid
         };
-        rec.worker.id = wid.clone();
-        self.state().workers.insert(wid.clone(), rec.clone());
         self.save(db::WORKER, &wid.0, &rec).await;
         self.live(Live::Worker(rec.worker.clone()));
         self.record("You", "pair.confirm", &wid.0, "kept", None)

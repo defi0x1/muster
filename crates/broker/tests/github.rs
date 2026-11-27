@@ -434,9 +434,20 @@ async fn setup_creates_the_app_from_the_manifest() {
     let data = e.dir.join("data");
     let mut config = Config::new(data.clone());
     config.github = e.urls.clone();
-    let tb = common::start_signed_out(data.clone(), config).await;
+    // Signed out: no setup page, so no setup `state` to steal.
+    let out = common::temp_dir();
+    let mut out_config = Config::new(out.clone());
+    out_config.github = e.urls.clone();
+    let signed_out = common::start_signed_out(out, out_config).await;
+    let (code, _, html) = signed_out.http("GET", "/setup/github", &[], "").await;
+    assert_eq!(code, 401);
+    assert!(!html.contains("state="));
 
-    let (code, _, html) = tb.http("GET", "/setup/github", &[], "").await;
+    let tb = common::start_in(data.clone(), config).await;
+    let cookie = tb.cookie.clone();
+    let me = [("cookie", cookie.as_str())];
+
+    let (code, _, html) = tb.http("GET", "/setup/github", &me, "").await;
     assert_eq!(code, 200);
     let action = format!("action=\"{}/settings/apps/new?state=", e.urls.web);
     let at = html.find(&action).unwrap() + action.len();
@@ -449,7 +460,7 @@ async fn setup_creates_the_app_from_the_manifest() {
     assert!(!html.contains("workflows&quot;:"));
 
     let (code, _, _) = tb
-        .http("GET", "/setup/github/callback?code=mc1&state=nope", &[], "")
+        .http("GET", "/setup/github/callback?code=mc1&state=nope", &me, "")
         .await;
     assert_eq!(code, 400);
     assert!(!data.join("github-app.json").exists());
@@ -458,7 +469,7 @@ async fn setup_creates_the_app_from_the_manifest() {
         .http(
             "GET",
             &format!("/setup/github/callback?code=mc1&state={state}"),
-            &[],
+            &me,
             "",
         )
         .await;
@@ -488,6 +499,6 @@ async fn setup_creates_the_app_from_the_manifest() {
         .await
         .unwrap();
     // A second visit does not offer to create another App.
-    let (_, _, html) = tb.http("GET", "/setup/github", &[], "").await;
+    let (_, _, html) = tb.http("GET", "/setup/github", &me, "").await;
     assert!(!html.contains("<form"));
 }

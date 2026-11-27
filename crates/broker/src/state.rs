@@ -212,16 +212,13 @@ impl State {
             .map(|s| s.info.id.clone())
     }
 
-    /// Resolve `@name` or a peer `to`: communicator, worker id or name, session id, task id.
+    /// Resolve `@name` or a peer `to`: communicator, then exact ids (worker, session, task), then
+    /// worker names. An id always wins over a name.
     pub fn resolve(&self, name: &str) -> Option<(Target, String)> {
         if name == "communicator" {
             return Some((Target::Communicator, "communicator".into()));
         }
-        if let Some(w) = self
-            .workers
-            .values()
-            .find(|w| w.worker.id.0 == name || w.worker.name == name)
-        {
+        if let Some(w) = self.workers.get(&WorkerId(name.into())) {
             return Some((Target::Worker(w.worker.id.clone()), w.worker.name.clone()));
         }
         let sid = SessionId(name.into());
@@ -237,7 +234,39 @@ impl State {
                 .max_by_key(|s| s.info.started_ms)
                 .map(|s| (Target::Session(s.info.id.clone()), name.into()));
         }
-        None
+        self.workers
+            .values()
+            .find(|w| w.worker.name == name)
+            .map(|w| (Target::Worker(w.worker.id.clone()), w.worker.name.clone()))
+    }
+
+    /// Is this name taken by an id or another worker's name?
+    fn name_taken(&self, name: &str) -> bool {
+        name == "communicator"
+            || self.workers.contains_key(&WorkerId(name.into()))
+            || self.sessions.contains_key(&SessionId(name.into()))
+            || self.tasks.contains_key(&TaskId(name.into()))
+            || self.workers.values().any(|w| w.worker.name == name)
+    }
+
+    /// The name a newly paired worker gets: its own unless that looks like an id or is taken,
+    /// then a `worker-` prefix and a number suffix until it is unique.
+    pub fn unique_worker_name(&self, wanted: &str) -> String {
+        let wanted = wanted.trim();
+        let base = if wanted.is_empty() {
+            "worker".to_string()
+        } else if looks_like_id(wanted) {
+            format!("worker-{wanted}")
+        } else {
+            wanted.to_string()
+        };
+        if !self.name_taken(&base) {
+            return base;
+        }
+        (2u32..)
+            .map(|n| format!("{base}-{n}"))
+            .find(|n| !self.name_taken(n))
+            .unwrap_or(base)
     }
 
     /// The display name of a session's caller, for example `office-pc/s-1a2b3c`.
@@ -309,23 +338,61 @@ impl State {
     }
 }
 
-/// Two owned paths overlap when one is the other or contains it.
+/// Names shaped like the broker's ids (`w-`, `t-`, `s-`) are never worker names.
+pub fn looks_like_id(name: &str) -> bool {
+    ["w-", "t-", "s-"].iter().any(|p| name.starts_with(p))
+}
+
+/// The one normalizer for owned paths (plans and own sessions): repo-relative only. Refuses
+/// empty paths, absolute paths, `~` and `..`; drops `.` segments and duplicate slashes.
+pub fn normalize_path(p: &str) -> Result<String, String> {
+    if p.starts_with('/') || p.starts_with('~') || p.contains('\\') || p.contains('\0') {
+        return Err(format!("{p:?} is not a path inside the repository"));
+    }
+    let mut parts = Vec::new();
+    for seg in p.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => return Err(format!("{p:?} leaves the repository (..)")),
+            s => parts.push(s),
+        }
+    }
+    if parts.is_empty() {
+        return Err(format!("{p:?} is empty: name a file or folder"));
+    }
+    Ok(parts.join("/"))
+}
+
+/// Two owned paths overlap when one is the other or contains it, compared by segment. A path
+/// that does not normalize (an old record) is treated as overlapping everything.
 pub fn overlaps(a: &str, b: &str) -> bool {
-    let a = a.trim_end_matches('/');
-    let b = b.trim_end_matches('/');
-    let inside = |x: &str, y: &str| x == y || (x.starts_with(y) && x[y.len()..].starts_with('/'));
-    a.is_empty() || b.is_empty() || inside(a, b) || inside(b, a)
+    let (Ok(a), Ok(b)) = (normalize_path(a), normalize_path(b)) else {
+        return true;
+    };
+    let (a, b): (Vec<&str>, Vec<&str>) = (a.split('/').collect(), b.split('/').collect());
+    let n = a.len().min(b.len());
+    a[..n] == b[..n]
 }
 
 #[cfg(test)]
 mod tests {
-    use super::overlaps;
+    use super::{normalize_path, overlaps};
 
     #[test]
     fn path_overlap() {
         assert!(overlaps("src", "src/a.rs"));
         assert!(overlaps("src/", "src"));
+        assert!(overlaps("./src", "src"));
+        assert!(overlaps("src//a.rs", "src/./a.rs"));
         assert!(!overlaps("src", "srcx"));
         assert!(!overlaps("web/a", "web/b"));
+    }
+
+    #[test]
+    fn paths_stay_in_the_repository() {
+        assert_eq!(normalize_path("./src//a.rs/").as_deref(), Ok("src/a.rs"));
+        for bad in ["", ".", "./", "/etc", "~/.ssh", "../x", "src/../src"] {
+            assert!(normalize_path(bad).is_err(), "{bad}");
+        }
     }
 }

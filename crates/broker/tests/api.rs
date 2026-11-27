@@ -64,12 +64,16 @@ async fn communicator_gets_403_on_decisions() {
         .filter(|e| e.action == "api.denied")
         .collect();
     assert_eq!(denials.len(), denied.len());
-    assert!(denials.iter().all(
-        |e| e.actor == "communicator" && e.rule.as_deref() == Some("communicator.no-decisions")
-    ));
+    assert!(
+        denials
+            .iter()
+            .all(|e| e.actor == "communicator"
+                && e.rule.as_deref() == Some("communicator.tools-only"))
+    );
 
-    // It can still read and talk.
-    assert_eq!(tb.communicator("GET", "/api/snapshot", "").await.0, 200);
+    // Its token works on its own tools only (`/api/c/...`), not on the person's routes.
+    assert_eq!(tb.communicator("GET", "/api/snapshot", "").await.0, 403);
+    assert_eq!(tb.communicator("GET", "/api/c/tasks", "").await.0, 200);
     // The plan is untouched.
     let snap = tb.snapshot().await;
     assert_eq!(

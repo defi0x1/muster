@@ -42,14 +42,21 @@ async fn serve(
     input: impl tokio::io::AsyncRead + Unpin,
     mut output: impl tokio::io::AsyncWrite + Unpin,
 ) -> Result<(), McpError> {
-    let mut lines = BufReader::new(input).lines();
-    while let Some(line) = lines.next_line().await? {
-        if line.trim().is_empty() {
-            continue;
+    let mut input = BufReader::new(input);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        if input.read_until(b'\n', &mut buf).await? == 0 {
+            break;
         }
-        let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(req) => handle(&client, &req).await,
-            Err(e) => Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
+        // A line that is not UTF-8 is a parse error for that line, not the end of the server.
+        let reply = match std::str::from_utf8(&buf) {
+            Ok(line) if line.trim().is_empty() => continue,
+            Ok(line) => match serde_json::from_str::<Value>(line) {
+                Ok(req) => handle(&client, &req).await,
+                Err(e) => Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
+            },
+            Err(_) => Some(error(Value::Null, -32700, "parse error: not UTF-8")),
         };
         if let Some(reply) = reply {
             let mut out = serde_json::to_vec(&reply)?;
@@ -89,7 +96,8 @@ async fn handle(client: &Client, req: &Value) -> Option<Value> {
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
             let (text, is_error) = match call_tool(client, name, &args).await {
                 Ok(text) => (text, false),
-                Err(text) => (text, true),
+                // Errors can carry worker-chosen text (names, owned paths): untrusted.
+                Err(text) => (wrap_untrusted("worker-output", None, &text), true),
             };
             json!({"content": [{"type": "text", "text": text}], "isError": is_error})
         }

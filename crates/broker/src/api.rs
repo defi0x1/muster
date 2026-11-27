@@ -25,7 +25,7 @@ use serde::Deserialize;
 use crate::forge::{Merged, SignIn};
 use crate::policy::{self, Action, Caller};
 use crate::relay::{screen_ws, set_task_status};
-use crate::state::{Target, overlaps};
+use crate::state::{Target, normalize_path, overlaps};
 use crate::{Broker, db, new_id, now_ms, random_hex, registry, setup, web};
 
 const COOKIE: &str = "muster_session";
@@ -59,9 +59,11 @@ pub fn router(b: Broker) -> Router {
         .route("/api/c/send", post(c_send))
         .route("/forge/pulls/{n}", get(pull_page))
         .route_layer(middleware::from_fn_with_state(b.clone(), authenticate));
+    // Creating the GitHub App needs the signed-in person (the cookie), not a bare visit.
     let setup = Router::new()
         .route("/setup/github", get(setup::page))
-        .route("/setup/github/callback", get(setup::callback));
+        .route("/setup/github/callback", get(setup::callback))
+        .route_layer(middleware::from_fn_with_state(b.clone(), signed_in));
     // No request-tracing layer here: `/git/{secret}/...` paths carry task secrets.
     let git = match b.0.git.get() {
         Some(proxy) => proxy.clone().router(),
@@ -78,9 +80,52 @@ pub fn router(b: Broker) -> Router {
         .route("/lease/anthropic", any(crate::lease::proxy))
         .route("/lease/anthropic/{*rest}", any(crate::lease::proxy))
         .fallback(web::static_file)
-        .with_state(b)
+        .with_state(b.clone())
         .merge(git)
         .merge(forge)
+        // Every route, the Git proxy and the forge included (DNS rebinding).
+        .layer(middleware::from_fn_with_state(b, host_check))
+}
+
+/// Only `Host: 127.0.0.1:<port>` or `localhost:<port>` is served; anything else is a page
+/// on another name that resolved to this computer (DNS rebinding). 421 Misdirected Request.
+async fn host_check(State(b): State<Broker>, req: Request, next: Next) -> Response {
+    let port = b.port();
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| req.uri().authority().map(|a| a.as_str()));
+    let ok =
+        host.is_some_and(|h| h == format!("127.0.0.1:{port}") || h == format!("localhost:{port}"));
+    if !ok {
+        b.record(
+            "unknown",
+            "http.refused",
+            host.unwrap_or("-"),
+            "kept",
+            Some("host-check"),
+        )
+        .await;
+        return fail(StatusCode::MISDIRECTED_REQUEST, "Unknown Host").into_response();
+    }
+    next.run(req).await
+}
+
+/// The signed-in person's cookie, for pages outside `/api` (setup).
+async fn signed_in(State(b): State<Broker>, req: Request, next: Next) -> Response {
+    if b.user(req.headers()).is_none() {
+        b.record(
+            "unknown",
+            "setup.refused",
+            req.uri().path(),
+            "kept",
+            Some("person.signed-in"),
+        )
+        .await;
+        return fail(StatusCode::UNAUTHORIZED, "Sign in first").into_response();
+    }
+    next.run(req).await
 }
 
 /// An API error: a status and a JSON [`ApiError`].
@@ -179,6 +224,18 @@ fn constant_eq(a: &str, b: &str) -> bool {
 
 async fn authenticate(State(b): State<Broker>, mut req: Request, next: Next) -> Response {
     match b.caller(req.headers()) {
+        // The bearer token is for the communicator's tools only (T-04).
+        Some(Caller::Communicator) if !req.uri().path().starts_with("/api/c/") => {
+            b.record(
+                "communicator",
+                "api.denied",
+                req.uri().path(),
+                "kept",
+                Some(policy::TOOLS_ONLY),
+            )
+            .await;
+            fail(StatusCode::FORBIDDEN, "Not allowed for this caller").into_response()
+        }
         Some(caller) => {
             req.extensions_mut().insert(caller);
             next.run(req).await
@@ -343,9 +400,20 @@ async fn pairing_reject(
 impl Broker {
     /// Store a plan the communicator proposed, after checking it: workers exist and the tasks'
     /// owned paths do not overlap (docs/design/alpha.md, Communicator).
-    pub async fn propose_plan(&self, summary: &str, tasks: Vec<PlanTask>) -> Result<Plan, String> {
+    pub async fn propose_plan(
+        &self,
+        summary: &str,
+        mut tasks: Vec<PlanTask>,
+    ) -> Result<Plan, String> {
         if tasks.is_empty() {
             return Err("A plan needs at least one task".into());
+        }
+        for t in &mut tasks {
+            t.owned_paths = t
+                .owned_paths
+                .iter()
+                .map(|p| normalize_path(p).map_err(|e| format!("{}: {e}", t.title)))
+                .collect::<Result<_, _>>()?;
         }
         {
             let st = self.state();
@@ -471,6 +539,25 @@ async fn approval_decide(
     Json(body): Json<Decide>,
 ) -> Res<Approval> {
     b.allow(caller, Action::DecideApproval, &id).await?;
+    let ended = {
+        let st = b.state();
+        st.approvals
+            .get(&ApprovalId(id.clone()))
+            .and_then(|a| a.task.as_ref())
+            .and_then(|t| st.tasks.get(t))
+            .is_some_and(|t| crate::git::ended(t.status))
+    };
+    if ended {
+        b.record(
+            actor(caller),
+            "approval.refused",
+            &id,
+            "kept",
+            Some("task.ended"),
+        )
+        .await;
+        return Err(fail(StatusCode::CONFLICT, "The task has ended"));
+    }
     let decided = {
         let mut st = b.state();
         match st.approvals.get_mut(&ApprovalId(id.clone())) {
@@ -558,16 +645,37 @@ async fn task_stop(
             .filter(|s| s.info.task.as_ref() == Some(&tid) && s.info.state != SessionState::Ended)
             .map(|s| s.info.id.clone())
             .collect();
-        let stops: Vec<_> = sessions
-            .into_iter()
-            .filter_map(|s| st.session_tx(&s).map(|tx| (s, tx)))
-            .collect();
         let task = set_task_status(&mut st, &tid, TaskStatus::Stopped)
             .ok_or_else(|| fail(StatusCode::NOT_FOUND, "No such task"))?;
+        // The stop holds: each session ends and is unbound here, so its worker's later frames
+        // (SessionStarted, Pushed, approvals) are refused and audited.
+        let mut stops = Vec::new();
+        for s in sessions {
+            let tx = st.session_tx(&s);
+            let info = crate::relay::set_session_state(&mut st, &s, SessionState::Ended);
+            if let Some(x) = st.sessions.get_mut(&s) {
+                x.conn = None;
+                x.info.controlled = false;
+            }
+            stops.push((s, tx, info));
+        }
         (task, stops)
     };
-    for (session, tx) in stops {
-        let _ = tx.send(BrokerMsg::Stop { session }).await;
+    let mut workers = Vec::new();
+    for (session, tx, info) in stops {
+        if let Some(info) = info {
+            workers.push(info.worker.clone());
+            b.live(Live::Session(info));
+        }
+        if let Some(tx) = tx {
+            let _ = tx.send(BrokerMsg::Stop { session }).await;
+        }
+    }
+    for w in workers {
+        let changed = b.state().refresh_worker(&w);
+        if let Some(w) = changed {
+            b.live(Live::Worker(w));
+        }
     }
     b.revoke_leases(crate::lease::Which::Task(&tid), "task.stop")
         .await;

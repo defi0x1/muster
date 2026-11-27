@@ -106,7 +106,12 @@ impl Broker {
         tokio::fs::create_dir_all(&config.data_dir).await?;
         let db = Db::open(&config.data_dir.join("broker.db")).await?;
         let (live, _) = broadcast::channel(1024);
-        let audit = Audit::open(config.data_dir.join("audit.log"), live.clone()).await?;
+        let audit = Audit::open(
+            config.data_dir.join("audit.log"),
+            live.clone(),
+            Some(db.clone()),
+        )
+        .await?;
         let state = State::load(&db).await?;
         // Spooled pushes and pack inspection; leftovers from a crash are thrown away.
         let git_tmp = config.data_dir.join("git-tmp");

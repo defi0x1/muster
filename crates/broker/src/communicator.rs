@@ -32,8 +32,12 @@ pub trait Communicator: Send + Sync + 'static {
     fn note(&self, _broker: Broker, _line: String) {}
 }
 
-/// Task notes that arrive within this window go to the communicator as one turn.
+/// Task notes (and lines from sessions) that arrive within this window go to the communicator
+/// as one turn.
 pub const NOTE_WINDOW: Duration = Duration::from_secs(2);
+
+/// Most text from sessions shown in one turn; older lines are summarized as "N more lines".
+pub const CHAT_TURN_MAX: usize = 16 * 1024;
 
 /// Used until the real communicator is added.
 pub struct StubCommunicator;
@@ -116,21 +120,32 @@ impl Settings {
 
 /// One queued turn.
 enum Item {
-    Line {
-        from: String,
-        text: String,
-    },
+    /// A line from the person.
+    Line { from: String, text: String },
     /// Every task note collected when this turn starts.
     Notes,
+    /// Every line from sessions collected when this turn starts.
+    Chats,
 }
 
-/// Task notes waiting for their turn.
-#[derive(Default)]
-struct Notes {
-    lines: Vec<String>,
-    /// A note turn is waiting (window or queue); new notes join it. Never more than one.
+/// Lines waiting for their turn: `T` is a task note or a session's (from, text).
+struct Batch<T> {
+    lines: Vec<T>,
+    /// A turn for these is waiting (window or queue); new lines join it. Never more than one.
     queued: bool,
 }
+
+impl<T> Default for Batch<T> {
+    fn default() -> Self {
+        Self {
+            lines: Vec::new(),
+            queued: false,
+        }
+    }
+}
+
+type Notes = Batch<String>;
+type Chats = Batch<(String, String)>;
 
 pub struct ClaudeCommunicator {
     settings: Arc<Settings>,
@@ -138,6 +153,7 @@ pub struct ClaudeCommunicator {
     /// Lines heard and not answered yet (the one running included).
     pending: Arc<AtomicUsize>,
     notes: Arc<Mutex<Notes>>,
+    chats: Arc<Mutex<Chats>>,
 }
 
 impl ClaudeCommunicator {
@@ -147,6 +163,7 @@ impl ClaudeCommunicator {
             queue: OnceLock::new(),
             pending: Arc::new(AtomicUsize::new(0)),
             notes: Arc::new(Mutex::new(Notes::default())),
+            chats: Arc::new(Mutex::new(Chats::default())),
         }
     }
 
@@ -157,18 +174,24 @@ impl ClaudeCommunicator {
                 let settings = self.settings.clone();
                 let pending = self.pending.clone();
                 let notes = self.notes.clone();
+                let chats = self.chats.clone();
                 let b = broker.clone();
                 tokio::spawn(async move {
                     while let Some(item) = rx.recv().await {
                         match item {
                             Item::Line { from, text } => {
-                                let prompt = if from == "You" {
-                                    text.clone()
-                                } else {
-                                    wrap_untrusted("chat", Some(&from), &text)
-                                };
-                                run_turn(&settings, &b, &format!("{from}: {text}"), &prompt, &from)
+                                run_turn(&settings, &b, &format!("{from}: {text}"), &text, &from)
                                     .await;
+                            }
+                            Item::Chats => {
+                                let lines = {
+                                    let mut c = chats.lock().unwrap_or_else(|e| e.into_inner());
+                                    c.queued = false;
+                                    std::mem::take(&mut c.lines)
+                                };
+                                if let Some((shown, prompt, reply_to)) = chat_turn(&lines) {
+                                    run_turn(&settings, &b, &shown, &prompt, &reply_to).await;
+                                }
                             }
                             Item::Notes => {
                                 let lines = {
@@ -213,19 +236,82 @@ impl ClaudeCommunicator {
 
 impl Communicator for ClaudeCommunicator {
     fn hear(&self, broker: Broker, from: String, text: String) {
-        self.send(&broker, Item::Line { from, text });
+        if from == "You" {
+            return self.send(&broker, Item::Line { from, text });
+        }
+        // A session's lines share one queued turn, like task notes: a session that sends in a
+        // loop cannot start one billable turn per line.
+        if add_line(&self.chats, (from, text)) {
+            self.later(broker, Item::Chats);
+        }
     }
 
     fn note(&self, broker: Broker, line: String) {
-        {
-            let mut n = self.notes.lock().unwrap_or_else(|e| e.into_inner());
-            // Never dropped: a waiting turn takes every line collected until it starts.
-            n.lines.push(line);
-            if n.queued {
-                return;
-            }
-            n.queued = true;
+        if add_line(&self.notes, line) {
+            self.later(broker, Item::Notes);
         }
+    }
+}
+
+/// Add a line to a batch. True when the batch needs a turn queued (none is waiting).
+fn add_line<T>(batch: &Mutex<Batch<T>>, line: T) -> bool {
+    let mut b = batch.lock().unwrap_or_else(|e| e.into_inner());
+    // Never dropped: a waiting turn takes every line collected until it starts.
+    b.lines.push(line);
+    !std::mem::replace(&mut b.queued, true)
+}
+
+/// One turn for lines from sessions: the newest lines up to [`CHAT_TURN_MAX`] bytes, each in
+/// its own untrusted block; older ones are counted. Returns the shown text, the prompt and who
+/// gets the answer (the sender, or the person when several sessions wrote).
+fn chat_turn(lines: &[(String, String)]) -> Option<(String, String, String)> {
+    let (last_from, _) = lines.last()?;
+    let mut kept = Vec::new();
+    let mut used = 0;
+    for (from, text) in lines.iter().rev() {
+        let left = CHAT_TURN_MAX.saturating_sub(used);
+        if left == 0 {
+            break;
+        }
+        let text = cut(text, left);
+        used += text.len();
+        kept.push((from, text));
+    }
+    kept.reverse();
+    let more = lines.len() - kept.len();
+    let mut shown = Vec::new();
+    let mut prompt = Vec::new();
+    if more > 0 {
+        shown.push(format!("({more} more lines not shown)"));
+        prompt.push(format!("({more} more lines from sessions were not shown)"));
+    }
+    for (from, text) in kept {
+        shown.push(format!("{from}: {text}"));
+        prompt.push(wrap_untrusted("chat", Some(from), text));
+    }
+    let reply_to = if lines.iter().all(|(f, _)| f == last_from) {
+        last_from.clone()
+    } else {
+        "You".into()
+    };
+    Some((shown.join("\n"), prompt.join("\n"), reply_to))
+}
+
+/// At most `max` bytes of `text`, on a char boundary.
+fn cut(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+impl ClaudeCommunicator {
+    /// Queue `item` after [`NOTE_WINDOW`], so lines arriving meanwhile join its turn.
+    fn later(&self, broker: Broker, item: Item) {
         let queue = self.queue(&broker);
         let pending = self.pending.clone();
         tokio::spawn(async move {
@@ -237,7 +323,7 @@ impl Communicator for ClaudeCommunicator {
                     None,
                 );
             }
-            if queue.send(Item::Notes).is_err() {
+            if queue.send(item).is_err() {
                 pending.fetch_sub(1, Ordering::SeqCst);
                 tracing::error!("the communicator loop is gone");
             }
@@ -524,8 +610,14 @@ async fn turn(
     let deadline = tokio::time::Instant::now() + settings.timeout;
     let mut child = cmd.spawn()?;
     let pid = child.id();
+    let mut timed_out = false;
     if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(prompt.as_bytes()).await?;
+        // Under the turn's deadline too: a claude that stalls before reading stdin must not
+        // block the loop on a prompt larger than the pipe buffer.
+        match tokio::time::timeout_at(deadline, stdin.write_all(prompt.as_bytes())).await {
+            Ok(written) => written?,
+            Err(_) => timed_out = true,
+        }
         // Dropping stdin closes it: claude reads the prompt to EOF.
     }
     let stderr = child.stderr.take().map(|mut e| {
@@ -541,8 +633,7 @@ async fn turn(
     let mut lines = BufReader::new(stdout).lines();
     let mut first_event: Option<Duration> = None;
     let mut answer: Option<End> = None;
-    let mut timed_out = false;
-    loop {
+    while !timed_out {
         match tokio::time::timeout_at(deadline, lines.next_line()).await {
             Err(_) => {
                 timed_out = true;

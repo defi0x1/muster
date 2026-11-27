@@ -16,7 +16,10 @@ pub const MESSAGE: &str = "message";
 pub const QUEUED: &str = "queued";
 /// The communicator's conversation id (one per workspace).
 pub const COMMUNICATOR: &str = "communicator";
+/// The audit log's head (seq and hash) after the last batch written.
+pub const AUDIT: &str = "audit";
 
+#[derive(Clone)]
 pub struct Db(SqlitePool);
 
 impl Db {

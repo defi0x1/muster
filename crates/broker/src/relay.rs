@@ -20,7 +20,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
 use crate::policy::{self, Action, Caller};
-use crate::state::{Queued, STEPS_KEPT, State as St, Target, overlaps};
+use crate::state::{Queued, STEPS_KEPT, State as St, Target, normalize_path, overlaps};
 use crate::{Broker, db, new_id, now_ms, random_hex};
 
 fn session_of(msg: &WorkerMsg) -> Option<&SessionId> {
@@ -60,8 +60,9 @@ impl Broker {
                 WorkerMsg::SessionStarted { .. } => st.sessions.get(&session).is_some_and(|s| {
                     &s.info.worker == worker && s.info.state != SessionState::Ended
                 }),
-                // Registers a new session id on this connection.
-                WorkerMsg::OwnSession { .. } => !st.sessions.contains_key(&session),
+                // Registers a new session id on this connection: `s-` form, never an id or
+                // name that already means something else.
+                WorkerMsg::OwnSession { .. } => own_session_id_ok(&st, &session),
                 _ => st.bound(&session, worker, conn),
             }
         };
@@ -130,7 +131,7 @@ impl Broker {
                         let asked = task.as_ref().map(|t| st.approvals_for(t));
                         let s = set_session_state(&mut st, &session, SessionState::NeedsYou);
                         let t =
-                            task.and_then(|t| set_task_status(&mut st, &t, TaskStatus::NeedsYou));
+                            task.and_then(|t| set_live_status(&mut st, &t, TaskStatus::NeedsYou));
                         Some((a, s, t, asked))
                     }
                 };
@@ -169,7 +170,7 @@ impl Broker {
                             let t = a
                                 .task
                                 .clone()
-                                .and_then(|t| set_task_status(&mut st, &t, TaskStatus::Working));
+                                .and_then(|t| set_live_status(&mut st, &t, TaskStatus::Working));
                             Ok((a, s, t))
                         }
                         Some(a) if a.session == session => Err(true),
@@ -211,18 +212,35 @@ impl Broker {
                 let task = {
                     let mut st = self.state();
                     let tid = st.sessions.get(&session).and_then(|s| s.info.task.clone());
-                    tid.and_then(|tid| st.tasks.get_mut(&tid)).map(|t| {
-                        for p in paths {
-                            if !t.owned_paths.contains(&p) {
-                                t.owned_paths.push(p);
-                            }
+                    let own = tid
+                        .as_ref()
+                        .and_then(|t| st.tasks.get(t))
+                        .filter(|t| t.kind == TaskKind::OwnSession && !crate::git::ended(t.status));
+                    match own {
+                        // Planned tasks keep the paths the person approved.
+                        None => Err("owned paths are only for an own session".to_string()),
+                        Some(t) => {
+                            let tid = t.id.clone();
+                            checked_paths(&st, &tid, &paths).map(|new| {
+                                st.tasks.get_mut(&tid).map(|t| {
+                                    for p in new {
+                                        if !t.owned_paths.contains(&p) {
+                                            t.owned_paths.push(p);
+                                        }
+                                    }
+                                    t.clone()
+                                })
+                            })
                         }
-                        t.clone()
-                    })
+                    }
                 };
-                if let Some(t) = task {
-                    self.save(db::TASK, &t.id.0, &t).await;
-                    self.live(Live::Task(t));
+                match task {
+                    Ok(Some(t)) => {
+                        self.save(db::TASK, &t.id.0, &t).await;
+                        self.live(Live::Task(t));
+                    }
+                    Ok(None) => {}
+                    Err(why) => return self.drop_frame(worker, &session.0, &why).await,
                 }
             }
             WorkerMsg::Say { session, to, text } => {
@@ -277,7 +295,11 @@ impl Broker {
             }
             let s = set_session_state(&mut st, session, SessionState::Working);
             let task = st.sessions.get(session).and_then(|s| s.info.task.clone());
-            let task = task.filter(|t| !st.tasks.get(t).is_some_and(settled));
+            let task = task.filter(|t| {
+                !st.tasks
+                    .get(t)
+                    .is_some_and(|t| settled(t) || crate::git::ended(t.status))
+            });
             let t = task.and_then(|t| set_task_status(&mut st, &t, TaskStatus::Working));
             (s, t)
         };
@@ -299,6 +321,14 @@ impl Broker {
         title: String,
         paths: Vec<String>,
     ) {
+        let checked = {
+            let st = self.state();
+            checked_paths(&st, &TaskId(String::new()), &paths)
+        };
+        let paths = match checked {
+            Ok(p) => p,
+            Err(why) => return self.drop_frame(worker, &session.0, &why).await,
+        };
         let (task, sess, tx) = {
             let mut st = self.state();
             let id = fresh_task_id(&st);
@@ -366,6 +396,18 @@ impl Broker {
             tid.and_then(|t| st.tasks.get(&t).cloned())
         };
         let Some(task) = task else { return };
+        if crate::git::ended(task.status) {
+            // A stopped task stays stopped: no pull request after the person's stop.
+            return self
+                .record(
+                    "broker",
+                    "pull_request.refused",
+                    &task.id.0,
+                    "kept",
+                    Some("task.ended"),
+                )
+                .await;
+        }
         if task.pull_request.is_some() {
             // The pull request follows its branch; a later push needs no new one.
             return self
@@ -410,7 +452,7 @@ impl Broker {
                 let task = st.tasks.get(&tid)?;
                 // A task whose pull request is open or merged keeps that status: closing the
                 // worker's tab afterwards does not make it stopped.
-                if settled(task) {
+                if settled(task) || crate::git::ended(task.status) {
                     return None;
                 }
                 let before = task.status;
@@ -738,6 +780,43 @@ pub(crate) fn fresh_task_id(st: &St) -> TaskId {
             return id;
         }
     }
+}
+
+/// [`set_task_status`] for a worker's report (working, needs you): an ended task stays ended.
+fn set_live_status(st: &mut St, t: &TaskId, status: TaskStatus) -> Option<Task> {
+    if st.tasks.get(t).is_some_and(|x| crate::git::ended(x.status)) {
+        return None;
+    }
+    set_task_status(st, t, status)
+}
+
+/// An own session's id as the worker chose it: `s-` and up to 32 letters or digits, and not a
+/// session, task or worker id or a worker name already.
+fn own_session_id_ok(st: &St, s: &SessionId) -> bool {
+    let well_formed = s.0.strip_prefix("s-").is_some_and(|r| {
+        !r.is_empty() && r.len() <= 32 && r.chars().all(|c| c.is_ascii_alphanumeric())
+    });
+    well_formed
+        && !st.sessions.contains_key(s)
+        && !st.tasks.contains_key(&TaskId(s.0.clone()))
+        && !st.workers.contains_key(&WorkerId(s.0.clone()))
+        && !st.workers.values().any(|w| w.worker.name == s.0)
+}
+
+/// Paths a worker reports for an own session, checked like a plan's: normalized, inside the
+/// repository, and not overlapping a running task other than `task`.
+fn checked_paths(st: &St, task: &TaskId, paths: &[String]) -> Result<Vec<String>, String> {
+    let running = st.running_paths(task);
+    paths
+        .iter()
+        .map(|p| {
+            let p = normalize_path(p)?;
+            match running.iter().find(|q| overlaps(&p, q)) {
+                Some(q) => Err(format!("{p} overlaps {q}, which a running task owns")),
+                None => Ok(p),
+            }
+        })
+        .collect()
 }
 
 pub(crate) fn set_session_state(

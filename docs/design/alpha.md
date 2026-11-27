@@ -26,7 +26,9 @@ Wire and API types are in `crates/proto`; this file says how they are used.
 ## Browser API (all JSON, under `/api`)
 
 Browser requests carry a session cookie from sign-in. Every non-GET needs header `x-muster: 1`
-(cheap CSRF guard); WebSocket upgrades check `Origin`.
+(cheap CSRF guard); WebSocket upgrades check `Origin`. Every route (API, `/worker`, `/git`,
+`/lease`, `/setup`, pages) answers only `Host: 127.0.0.1:<port>` or `localhost:<port>`; any other
+Host gets 421 (DNS rebinding). `/setup/github` and its callback need the signed-in cookie.
 
 | Method and path | Body | Returns |
 |---|---|---|
@@ -46,6 +48,9 @@ Browser requests carry a session cookie from sign-in. Every non-GET needs header
 | POST `/api/sessions/{id}/control` | `{ take: bool }` | `Session` (the UI asks for confirmation first; audited) |
 | WS `/api/sessions/{id}/screen` | binary in only while controlled | binary pty bytes: a snapshot first, then changes |
 | GET `/api/audit?after={seq}` | | `AuditEvent[]` |
+| GET `/api/vault` | | `VaultStatus` (the person only) |
+| PUT `/api/vault/claude` | `VaultPut` | `VaultStatus`; the token is never logged, audited or returned |
+| any `/lease/anthropic/*` | | credential proxy to Anthropic (ADR-026): per-session bearer, no cookie, no `x-muster` |
 
 ## Git (ADR-008, ADR-019)
 
@@ -78,11 +83,13 @@ Browser requests carry a session cookie from sign-in. Every non-GET needs header
 Recommended in the spec, not confirmed: a Claude session started next to the broker. In this build the
 broker runs `claude -p --output-format stream-json --resume <id>` per chat turn in
 `~/.muster/broker/communicator/`, with `muster mcp --communicator` as its only tools:
-`list_workers`, `list_tasks`, `propose_plan`, `send`. The communicator's token is refused by every
-endpoint that approves, denies, changes policy, opens a terminal or touches the vault (T-04).
-A plan is checked by broker code (workers exist, owned paths do not overlap) before it shows.
+`list_workers`, `list_tasks`, `propose_plan`, `send`. The communicator's token works only on
+`/api/c/*` (T-04). A plan is checked by broker code (workers exist, owned paths are repo-relative
+and do not overlap) before it shows. Lines from sessions share one queued turn (16 KB at most).
 
 ## Audit
 
 Append-only, hash-chained lines in `~/.muster/broker/audit.log`, written by one task that batches
-records and flushes on 50 ms or 256 records (group commit). Never one fsync per record.
+records and flushes on 50 ms or 256 records (group commit). Never one fsync per record. After
+each batch the head (seq and hash) is stored in the database; a broker does not start on a log
+that is shorter than or differs from it.

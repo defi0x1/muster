@@ -4,6 +4,10 @@
 //! a batch closes after 50 ms or 256 records, whichever comes first. Never one fsync per record
 //! (spec, Performance). Each line is the [`AuditEvent`] plus `prev` and `hash`, where
 //! `hash = blake3(prev || "\n" || json(event))`.
+//!
+//! The chain alone cannot show that its newest records were cut off, so after each batch the
+//! writer stores the head (seq and hash) in the database; on open the log must reach that
+//! record with that hash, or the broker does not start (T-22).
 
 use std::collections::VecDeque;
 use std::fs::OpenOptions;
@@ -16,6 +20,8 @@ use std::time::Duration;
 use muster_proto::api::{AuditEvent, Live};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, oneshot};
+
+use crate::db::{self, Db};
 
 const BATCH_RECORDS: usize = 256;
 const BATCH_WINDOW: Duration = Duration::from_millis(50);
@@ -31,7 +37,27 @@ pub enum AuditError {
     Broken { line: usize, reason: String },
     #[error("writer task failed")]
     Task,
+    #[error(
+        "{path} does not match the head the database recorded (record {want}, {why}): records \
+         were removed or changed. Keep this log as evidence. To start anyway, move it aside and \
+         remove the recorded head: sqlite3 <data>/broker.db \"DELETE FROM records WHERE kind='{kind}'\""
+    )]
+    Truncated {
+        path: String,
+        want: u64,
+        why: String,
+        kind: &'static str,
+    },
 }
+
+/// The newest record on disk, kept in the database after each batch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Head {
+    pub seq: u64,
+    pub hash: String,
+}
+
+const HEAD_ID: &str = "head";
 
 #[derive(Serialize, Deserialize)]
 struct Line {
@@ -73,15 +99,46 @@ pub struct Audit {
 }
 
 impl Audit {
-    /// Open (or create) the log, check its chain, and start the writer task.
-    pub async fn open(path: PathBuf, live: broadcast::Sender<Live>) -> Result<Self, AuditError> {
+    /// Open (or create) the log, check its chain against the head stored in `db` (if any), and
+    /// start the writer task, which stores the new head in `db` after each batch.
+    pub(crate) async fn open(
+        path: PathBuf,
+        live: broadcast::Sender<Live>,
+        db: Option<Db>,
+    ) -> Result<Self, AuditError> {
+        let head = match &db {
+            Some(db) => db
+                .all::<Head>(db::AUDIT)
+                .await
+                .map_err(|e| AuditError::Io(std::io::Error::other(e)))?
+                .into_iter()
+                .next(),
+            None => None,
+        };
         let p = path.clone();
         let (tail, file) = tokio::task::spawn_blocking(move || {
             let tail = if p.exists() {
-                read_chain(&p)?
+                read_chain(&p, head.as_ref())?
             } else {
                 Tail::default()
             };
+            if let Some(h) = &head {
+                let why = if tail.seq < h.seq {
+                    Some(format!("the log ends at record {}", tail.seq))
+                } else if tail.at_head.as_deref() != Some(h.hash.as_str()) {
+                    Some("the hash differs".to_string())
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    return Err(AuditError::Truncated {
+                        path: p.display().to_string(),
+                        want: h.seq,
+                        why,
+                        kind: db::AUDIT,
+                    });
+                }
+            }
             let file = OpenOptions::new().create(true).append(true).open(&p)?;
             Ok::<_, AuditError>((tail, file))
         })
@@ -93,6 +150,7 @@ impl Audit {
         let flushes = Arc::new(AtomicU64::new(0));
         tokio::spawn(writer(
             rx,
+            db,
             file,
             tail.seq,
             tail.hash,
@@ -201,19 +259,23 @@ struct Tail {
     seq: u64,
     hash: String,
     recent: VecDeque<AuditEvent>,
+    /// The hash of the record at the stored head's seq, when the log reaches it.
+    at_head: Option<String>,
 }
 
-/// Check the whole chain of a log file. Returns the number of records.
+/// Check the whole chain of a log file. Returns the number of records. The chain alone does
+/// not show a cut tail; [`Broker::open`](crate::Broker::open) also checks the stored head.
 pub fn verify(path: &Path) -> Result<u64, AuditError> {
-    read_chain(path).map(|t| t.seq)
+    read_chain(path, None).map(|t| t.seq)
 }
 
-fn read_chain(path: &Path) -> Result<Tail, AuditError> {
+fn read_chain(path: &Path, head: Option<&Head>) -> Result<Tail, AuditError> {
     let file = std::fs::File::open(path)?;
     let mut tail = Tail {
         seq: 0,
         hash: GENESIS.into(),
         recent: VecDeque::new(),
+        at_head: None,
     };
     for (i, line) in BufReader::new(file).lines().enumerate() {
         let n = i + 1;
@@ -233,6 +295,9 @@ fn read_chain(path: &Path) -> Result<Tail, AuditError> {
             return Err(broken("hash does not match the record"));
         }
         tail.seq = line.event.seq;
+        if head.is_some_and(|h| h.seq == tail.seq) {
+            tail.at_head = Some(line.hash.clone());
+        }
         tail.hash = line.hash;
         tail.recent.push_back(line.event);
         if tail.recent.len() > RECENT {
@@ -242,8 +307,10 @@ fn read_chain(path: &Path) -> Result<Tail, AuditError> {
     Ok(tail)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn writer(
     mut rx: mpsc::Receiver<Cmd>,
+    db: Option<Db>,
     mut file: std::fs::File,
     mut seq: u64,
     mut hash: String,
@@ -322,6 +389,15 @@ async fn writer(
                 }
             }
             flushes.fetch_add(1, Ordering::Relaxed);
+            if let Some(db) = &db {
+                let head = Head {
+                    seq,
+                    hash: hash.clone(),
+                };
+                if let Err(e) = db.put(db::AUDIT, HEAD_ID, &head).await {
+                    tracing::error!("storing the audit head: {e}");
+                }
+            }
         }
 
         {
@@ -355,7 +431,7 @@ mod tests {
 
     async fn write(path: &Path, n: usize) -> Audit {
         let (live, _) = broadcast::channel(16);
-        let audit = Audit::open(path.to_path_buf(), live).await.unwrap();
+        let audit = Audit::open(path.to_path_buf(), live, None).await.unwrap();
         for i in 0..n {
             audit
                 .record(
@@ -401,7 +477,7 @@ mod tests {
 
         // A broker does not start on a broken log.
         let (live, _) = broadcast::channel(16);
-        assert!(Audit::open(path, live).await.is_err());
+        assert!(Audit::open(path, live, None).await.is_err());
     }
 
     #[tokio::test]
