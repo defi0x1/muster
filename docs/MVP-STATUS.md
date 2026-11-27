@@ -6,6 +6,8 @@ only the owner can do.
 
 ## Run it (three commands)
 
+Run `muster doctor` first; it checks claude, git, the port and the folders, and prints one fix per problem.
+
 ```sh
 cargo xtask build                                              # web UI, then target/release/muster
 target/release/muster broker --fake-forge ~/path/to/a/test-repo # then open http://127.0.0.1:7777
@@ -31,7 +33,7 @@ Real Claude Code (the owner's own login, stage 1), three workers in three folder
 | 1. Run the broker | Pass | Binds 127.0.0.1:7777 only. |
 | 2. Continue with GitHub, choose a repository | Pass (fake forge) | With the fake forge, sign-in is local and the repository is the `--fake-forge` repo. The GitHub flow is built but untested (see below). |
 | 3. `muster worker` in each tab, confirm the code | Pass | The worker connects 2 ms after start and the pairing shows on the website within seconds, well inside the 2-minute line. Three codes confirmed; all three workers show on the graph. |
-| 4. Set a role per worker | Not run | The settings exist (role, context, agent login); not exercised in this run. |
+| 4. Set a role per worker | Pass (third run) | Role `reviewer` plus a context text set on the worker page. The communicator, asked only for a feature "as their roles suggest", gave the code to coder and the review to reviewer. |
 | 5. Ask for a feature, a review and a test run; approve the plan | Pass | The communicator proposed the feature first and said the review and test run would follow once the pull request existed. Approve to pull request #1 Ready: 103 s, including 3 website approvals. Review and test then ran in parallel on reviewer and tester (pull requests #2 and #3). |
 | 6. Watch the graph, worker messages, a live session screen | Pass | The graph shows workers and their sessions live. Screen mirrors the real Claude TUI. Steps show every tool call. reviewer sent coder a message with the `send` tool; it appeared in the chat, in the audit log (`peer.say`), and inside coder's terminal as `[message from reviewer/t-…]`. tester reported to the communicator the same way. |
 | 7. Approve a permission request | Pass | 15 asked, 10 approved and 5 denied, all from the website. The tab and the website stay in sync (first answer wins). |
@@ -72,6 +74,32 @@ A second short live run from the fresh clone, built with `cargo xtask build`. It
 - **Clean commits:** they carry the owner's git identity and no trailer.
 - **Approval counts in the audit log:** coder asked 2 times and tester 4 times. That is fewer prompts than before. Bash used to write files or run Python still asks, as decided.
 
+## Third run: roles, and reviewer reviewing on its own
+
+Run on the build with every review fix in place. Two workers took part: coder (no role) and reviewer (role `reviewer`, with a context).
+- **Plan from roles:** the request was only "add divide() … use my workers as their roles suggest". The communicator planned coder's task and said reviewer would review once the pull request was open.
+- **First review attempt failed:** reviewer's first session exited at the folder-trust dialog. The worker sent Down and Enter before the dialog took input, so Enter chose "No, exit"; coder had only been lucky. **Fixed in d7cc79f:** the worker now presses Enter only once the screen shows "Yes" selected, and has a unit test plus a fake that redraws the marker.
+- **Second review attempt passed:** after the fix, reviewer checked out `origin/muster/<coder task>` and ran the tests on coder's code. It wrote `REVIEW.md` (pull request #2) and sent coder its verdict ("APPROVE" with two nits) through the `send` tool. Coder then applied the nits by itself.
+- **Gap, not fixed:** a message to a worker that is online but has no session waits in the queue, so the communicator's first "please review" stayed queued. Proposed fix: a message to an idle worker starts a short session for it, or becomes a task that owns a notes file.
+
+## Security review (four reviewers who did not write the code)
+
+Each reviewer tried to break one part and wrote a failing test for every real finding. All findings below are fixed, and their tests now pass and run in CI.
+
+| Part | Findings fixed |
+|---|---|
+| git-proxy (4) | A zero-padded tree mode (`040000`) hid a workflow change. An extra `parent` header after `committer` let a force push through. A 710-byte tree bomb stalled inspection. A delta bomb expanded before the size check. Fixes: canonical modes only, parsing headers the way git does, walking each tree once with a cap and a 30 s deadline, and a pre-scan of declared object sizes. |
+| broker auth (5) | A worker could revive a stopped task. A worker could shadow another task's id to steal its messages. There was no Host header check (DNS rebinding could complete GitHub App setup). OwnedPaths widened planned tasks. Cutting the audit tail went undetected. Fixes: ended tasks are final, exact ids are resolved first, names are checked and ids validated, a Host check (421) and the cookie on `/setup`, own-session-only owned paths, and the audit head is stored in the DB. |
+| worker (7) | Prefix git allow rules gave arbitrary reads, writes and code execution (`git diff --no-index`, `--output`). The bare `Read` allow read anywhere. A peer message typed into an open permission dialog approved it. The hook socket had no authentication. The secret URL was in the reflog and argv. Transcript substrings cancelled approvals. Double-forked children survived a stop. Fixes: exact allow rules only, `blockReads/WritesOutsideWorkingDirectories`, deny rules for dangerous git options, messages held while an approval is open, a per-session socket token, the URL passed through env config with no reflog, parsed transcript lines, and an env-tag kill. |
+| communicator (8) | Tool errors reached the model unwrapped. Path overlap was bypassed with `./` and `..`. Sessions could flood billable turns. The prompt write had no deadline. A worker name could shadow another worker's id. Plans could own paths outside the repo. The bearer token worked on `/api/say`. Invalid UTF-8 killed the MCP server. All fixed. |
+
+Not confirmed or not fixed (kept as known limits):
+- Unlimited pending pairings and unbounded offline message queues (local threat only).
+- The browser cookie never expires and there is no sign-out.
+- Claude Code's built-in read-only commands still run without asking unless a rule names them.
+- Own-session ids are validated, not assigned by the broker.
+- The deny-rule gap for worktrees created later is closed by `blockReadsOutsideWorkingDirectories`; reads outside the worktree are refused, not prompted.
+
 ## Spike results
 
 | Spike | Verdict | Numbers |
@@ -96,7 +124,7 @@ All of these were decided by agentics-70 for the owner, and are recorded in the 
 
 ## Stubbed or not in this build
 
-- **Lending a login from the broker (stage 2).** The design is settled (ADR-026), but the credential proxy on the broker is not built. Every session uses the login already on the Mac.
+- **Lending a login from the broker (stage 2)** is built: the vault, the credential proxy at `/lease/anthropic/*` with 403 on revoke, and the worker lease env. It is tested only against a fake upstream. It is off until the owner pastes a `claude setup-token` token in Settings > Connections; until then every session uses the Mac's own login.
 - **Codex.** Not installed on this Mac, so it is untested. Only the Claude driver exists.
 - **Out for now (spec):** QUIC and the TCP 443 fallback, Linux and Windows, the shared storage layer, sandbox hardening, several people, a cloud broker, a web IDE, passkeys.
 - **`muster attach <session>`.** Not built. The tab shows its sessions; switch between them with Ctrl-].
@@ -115,5 +143,5 @@ All of these were decided by agentics-70 for the owner, and are recorded in the 
 
 1. Create the GitHub App: open `http://127.0.0.1:7777/setup/github`, one click (`docs/SETUP.md`).
 2. Install it on one throwaway private repository while signing in, then run the four checks in `docs/SETUP.md`.
-3. For the broker to lend a login later: run `claude setup-token` once (stage 2, not built yet).
+3. Optional: run `claude setup-token` and paste the token in Settings > Connections, so the broker lends the login (stage 2). Then run one short task to confirm it works against the real API.
 4. Merge the pull requests: Muster never merges into `main` by itself.
