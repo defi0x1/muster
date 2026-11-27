@@ -32,7 +32,19 @@ struct Shared {
     starting: AtomicBool,
     /// The broker's port once it answers; 0 when stopped. Read by the navigation filter.
     port: Arc<AtomicU16>,
+    /// `--smoke`: quit once healthy.
     smoke: bool,
+    /// `--smoke` or `--settings`: vault key in a file, window hidden, settings never saved.
+    test: bool,
+}
+
+/// How the app was started. The two test modes never touch the person's own settings.
+enum Mode {
+    Normal,
+    /// `--smoke <data>`: start, check health, quit.
+    Smoke(PathBuf),
+    /// `--settings <file>`: these settings (cargo xtask e2e).
+    Settings(PathBuf),
 }
 
 type State<'a> = tauri::State<'a, Arc<Shared>>;
@@ -95,7 +107,7 @@ fn start(app: AppHandle, s: State<'_>, data: String, worker_folder: Option<Strin
         data: PathBuf::from(data),
         worker_folder: worker_folder.filter(|f| !f.is_empty()).map(PathBuf::from),
     };
-    if !s.smoke
+    if !s.test
         && let Some(dir) = s.settings_file.parent()
     {
         let _ = std::fs::create_dir_all(dir);
@@ -129,7 +141,7 @@ fn start_in_background(app: &AppHandle, s: Arc<Shared>) {
         let opts = Options {
             data: settings.data,
             worker_folder: settings.worker_folder,
-            vault_key_file: s.smoke,
+            vault_key_file: s.test,
         };
         let result = lock(&s.sup).start(&opts);
         match result {
@@ -207,18 +219,28 @@ fn open_in_browser(url: &Url) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let smoke = args.iter().position(|a| a == "--smoke").map(|i| {
-        args.get(i + 1)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| std::env::temp_dir().join("muster-app-smoke"))
-    });
-    if let Err(e) = run(smoke) {
+    let value = |flag: &str| {
+        let i = args.iter().position(|a| a == flag)?;
+        Some(args.get(i + 1).map(PathBuf::from))
+    };
+    let mode = match (value("--smoke"), value("--settings")) {
+        (Some(dir), _) => {
+            Mode::Smoke(dir.unwrap_or_else(|| std::env::temp_dir().join("muster-app-smoke")))
+        }
+        (None, Some(Some(file))) => Mode::Settings(file),
+        (None, Some(None)) => {
+            eprintln!("muster-app: --settings needs a file");
+            std::process::exit(2);
+        }
+        (None, None) => Mode::Normal,
+    };
+    if let Err(e) = run(mode) {
         eprintln!("muster-app: {e}");
         std::process::exit(1);
     }
 }
 
-fn run(smoke: Option<PathBuf>) -> tauri::Result<()> {
+fn run(mode: Mode) -> tauri::Result<()> {
     let muster = std::env::var_os("MUSTER_BIN")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -231,19 +253,21 @@ fn run(smoke: Option<PathBuf>) -> tauri::Result<()> {
         .invoke_handler(tauri::generate_handler![status, choose_folder, start])
         .setup(move |app| {
             let handle = app.handle().clone();
-            let settings_file = match &smoke {
-                Some(dir) => dir.join("app-settings.json"),
-                None => app.path().app_config_dir()?.join("settings.json"),
+            let settings_file = match &mode {
+                Mode::Smoke(dir) => dir.join("app-settings.json"),
+                Mode::Settings(file) => file.clone(),
+                Mode::Normal => app.path().app_config_dir()?.join("settings.json"),
             };
-            let settings = match &smoke {
-                Some(dir) => Some(Settings {
+            let settings = match &mode {
+                Mode::Smoke(dir) => Some(Settings {
                     data: dir.clone(),
                     worker_folder: None,
                 }),
-                None => std::fs::read(&settings_file)
+                _ => std::fs::read(&settings_file)
                     .ok()
                     .and_then(|b| serde_json::from_slice(&b).ok()),
             };
+            let test = !matches!(mode, Mode::Normal);
             let shared = Arc::new(Shared {
                 sup: Mutex::new(Supervisor::new(muster.clone(), supervisor::login_path())),
                 settings: Mutex::new(settings),
@@ -251,7 +275,8 @@ fn run(smoke: Option<PathBuf>) -> tauri::Result<()> {
                 errors: Mutex::new(Vec::new()),
                 starting: AtomicBool::new(false),
                 port: Arc::new(AtomicU16::new(0)),
-                smoke: smoke.is_some(),
+                smoke: matches!(mode, Mode::Smoke(_)),
+                test,
             });
             app.manage(Arc::clone(&shared));
 
@@ -263,7 +288,7 @@ fn run(smoke: Option<PathBuf>) -> tauri::Result<()> {
                     .title("Muster")
                     .inner_size(1280.0, 820.0)
                     .min_inner_size(720.0, 480.0)
-                    .visible(smoke.is_none())
+                    .visible(!test)
                     .on_navigation(move |url| {
                         let ok = allowed_here(url, nav_port.load(Ordering::SeqCst));
                         if !ok {
@@ -372,6 +397,24 @@ fn run(smoke: Option<PathBuf>) -> tauri::Result<()> {
                     let _ = toggle.set_enabled(can_toggle);
                     std::thread::sleep(Duration::from_secs(2));
                 }
+            });
+
+            // SIGTERM (Activity Monitor, `kill`) and SIGINT quit like the menu, so children stop.
+            let sig = Arc::clone(&shared);
+            let sig_app = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                use tokio::signal::unix::{SignalKind, signal};
+                let (Ok(mut term), Ok(mut int)) = (
+                    signal(SignalKind::terminate()),
+                    signal(SignalKind::interrupt()),
+                ) else {
+                    return;
+                };
+                tokio::select! {
+                    _ = term.recv() => {}
+                    _ = int.recv() => {}
+                }
+                std::thread::spawn(move || quit(&sig_app, &sig));
             });
 
             if lock(&shared.settings).is_some() {
