@@ -82,6 +82,8 @@ This tab is the build specification. It grows with the prototype. Where somethin
 | The communicator is called communicator | Decided | The user chose this name. Never orchestrator. |
 | Backend and web UI live in one repository; the web UI is one TypeScript SPA (Vite + React) | Decided | The owner chose this on 2026-11-27. See ADR-012. |
 | A worker can own an optional context: what it is for. It can come from the website, from a file on the worker, or both. New sessions start with it, and a session can add its own | Decided | The owner chose this on 2026-11-27. Example: worker-2 is the reviewer. Website text first, then the file, read when each session starts. A change applies to new sessions only. Empty means a general worker. |
+| A macOS app for self-hosting: a thin Tauri 2 shell around the same web page | Decided | The owner asked for it on 2026-11-27. It bundles the muster binary, starts the broker on 127.0.0.1 and optionally one local worker, and shows the existing web page in a window. It adds a menu bar icon (open, status, start/stop, quit). It has no screens of its own, so every feature lands in the core and the web page once. Not now: signing, auto-start, auto-update, Windows, Linux. |
+| A message to an online worker with no session starts a short task on it | Decided | Decided on 2026-11-27. The task owns no paths, so it can read and reply but not change files. The message is delivered when the session starts. |
 | The product is called Muster | Decided | The user chose this name. The command is muster, crates use the prefix muster-, the repository is private for now. |
 | GitHub only, so the word is pull request | Open | The team said merge request. |
 
@@ -601,6 +603,22 @@ Written 2026-11-27 from the owner's test plan. The security spike list S-A to S-
 
 - Accepted risks: workers share one user and are kept apart by folder only; workers can call each other by default (T-01); do not test on a repository with secrets; many Claude sessions at once use up the plan quota, so start with three workers.
 
+### Build status (as built, 2026-11-27)
+
+This card is a snapshot. The source of truth for status is docs/MVP-STATUS.md in the repository.
+
+- Built: one muster binary (broker, worker, hook, mcp); relay with audit; pairing; Git proxy with ref policy and pack scan (fuzzed); GitHub sign-in and App code, tested against a fake forge only; Claude Code sessions in a pty with hooks and approvals from the tab or the website; worker to worker messages; take control; offline queue; vault and the lent login (stage 2, tested against a fake upstream only); muster doctor; the macOS app with a menu bar and one broker per data folder.
+
+- Checked: 204 Rust tests and the web tests pass on a clean clone; clippy with warnings denied, boundaries and dependency checks are green. The end-to-end script (cargo xtask e2e) passes 21 of 21 steps: three terminal workers plus the app worker, plan to three pull requests, review by message, approval, take control, a push to main refused, merge, offline queue, quit with no stray processes. Agents and the communicator are scripted fakes in that script; earlier live runs used real Claude Code.
+
+- Security review: four reviewers who did not write the code found 24 problems (Git proxy 4, broker 5, worker 7, communicator 8). All are fixed, each with a test that failed first. Two gaps stay accepted: deleting the whole .github/workflows folder, and a path re-pointed at an object that already exists.
+
+- Not built: retry, pause and resume, the Details tab, muster attach and the command palette (in progress, in that order). Codex is untested. Stage 2 has not run against the real API. The GitHub App has not been created, so the real GitHub path is untested. Nobody has looked at the app window and menu bar by eye.
+
+- Known limits: workers are kept apart by folder only; the sign-in cookie does not expire; pairing and offline queues are not bounded; Linux and Windows are not built.
+
+- The owner still has to: create the GitHub App at /setup/github and install it on one test repository; run the four checks in docs/SETUP.md; run one real task with Claude through the website; optionally run claude setup-token and paste it in Settings. Muster never merges into main; the person merges.
+
 ### Technical spikes before the build
 
 | ID | Topic | Question | Why it matters |
@@ -629,5 +647,6 @@ Written 2026-11-27 from the owner's test plan. The security spike list S-A to S-
 
 | Date | Change |
 |---|---|
+| 2026-11-27 | As built: the Alpha local build exists and passes its own end-to-end script (21 of 21 steps, with fake agents and a fake forge). Added a build status card, the macOS app (a thin Tauri shell around the same web page), a lock of one broker per data folder, and a short session for a message to a worker that has none. 24 security review findings were fixed, each with a failing test first. |
 | 2026-11-27 | Prototype: the graph shows code pushed to GitHub by the broker, a Screen tab with Take control on each session, a Where should this worker run step (whole computer or one folder) and an agent login choice per worker, and peer calls open by default. Sign-in is with GitHub, so there is no separate Connect GitHub step and no SSH keys, deploy keys or personal tokens. A passkey confirms sensitive actions. Added the security review: verdict, 25 ranked threats, 16 required changes and the tests to write first. Fixed F-2 (workers push only through the Git proxy) and R-13 (protected labels ask by default). Home shows each worker once: the graph is the worker list, and each worker node lists the tasks running on it. The separate Working list is gone. Added the Storage design: what the team notes cover and what was missing, parts, write and read paths, conflicts, retention, enforcement and open questions. Each worker can own an optional context (role and text), shown on the graph, the worker page and the worker app; sessions inherit it and can add their own. Web UI is one TypeScript SPA (Vite + React) in web/ of the same repository, replacing htmx + askama. During development commits go straight to main. |
 | 2026-11-26 | Accounts are visible on Home: a Vault node in the graph, Claude and Codex chips in the top bar, a lease timer on each worker, and an Accounts tab in the side panel. Sign-in happens only on the website. Home is the workbench: the worker graph and the task list on the left, and a side panel on the right that shows the communicator chat, or the selected task (conversation, changes, files, details), Git history or all files. Tasks is no longer a tab. No separate Communicator tab: the chat is on Home, with the worker graph above it and the ask bar docked at the bottom. Added a Live tab: a seeded workspace with four workers (code, review, plan, test) that keeps moving. Communicator is now a Claude or Codex session hosted by the broker. Home shows a live graph of you, the communicator, the broker, the workers with their sessions, GitHub and storage. Added the Connect step, the vault, leases, labels, policy, storage and audit log. Chat is with a communicator worker. Added @mention. Expanded this tab with the system parts, data model, flows and spikes. |
