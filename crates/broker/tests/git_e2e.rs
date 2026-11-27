@@ -171,7 +171,11 @@ async fn a_task_runs_to_a_merged_pull_request() {
         }
     }
     let snap = tb.snapshot().await;
-    let s = snap.sessions.iter().find(|s| s.id == start.session).unwrap();
+    let s = snap
+        .sessions
+        .iter()
+        .find(|s| s.id == start.session)
+        .unwrap();
     assert_eq!(s.state, muster_proto::api::SessionState::Ended);
     assert_eq!(
         ok(&repo, &["show", "main:hello.txt"]).await,
