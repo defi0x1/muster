@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { forgeName, openPullRequestLabel, taskDetail, vaultLine } from "./status";
+import { forgeName, loginInEffect, openPullRequestLabel, taskDetail, vaultLine } from "./status";
 import type { Task } from "./gen/Task";
 import type { Worker } from "./gen/Worker";
 import type { VaultStatus } from "./gen/VaultStatus";
@@ -12,6 +12,18 @@ describe("taskDetail", () => {
     expect(taskDetail(t, w("working"))).toBe("paused by you");
     expect(taskDetail(t, w("asleep"))).toBe("paused, will resume");
     expect(taskDetail(t, w("offline"))).toBe("paused, will resume");
+  });
+});
+
+describe("loginInEffect", () => {
+  const vault = (present: boolean, days_left: number | null) =>
+    ({ present, days_left, expires_ms: null, sign_in_again: false }) as VaultStatus;
+  it("says the worker's own login until the website can lend one", () => {
+    expect(loginInEffect("broker_proxy", undefined)).toBe("The login already on this worker (the website has no login to lend yet)");
+    expect(loginInEffect("broker_proxy", vault(false, null))).toContain("no login to lend yet");
+    expect(loginInEffect("broker_env", vault(true, 0))).toContain("no login to lend yet");
+    expect(loginInEffect("broker_proxy", vault(true, 30))).toBe("From the website, through the broker (default)");
+    expect(loginInEffect("own", vault(true, 30))).toBe("The login already on this worker");
   });
 });
 

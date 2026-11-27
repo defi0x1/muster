@@ -301,7 +301,14 @@ test("owner test script", async ({ page }) => {
       await page.getByRole("button", { name: /Merge pull request/ }).click();
       await until(`${t.title} merged`, 30_000, async () => (await snapshot(page)).tasks.find((x) => x.id === t.id)?.status === "merged");
     }
-    return `${ready.length} merged; ${await shot(page, "12-merged")}`;
+    // Merged is done: none of its sessions is still live.
+    const after = await until("merged tasks' sessions ended", 15_000, async () => {
+      const s = await snapshot(page);
+      const live = s.sessions.filter((x) => ready.some((t) => t.id === x.task) && x.state !== "ended");
+      return live.length === 0 ? s : null;
+    });
+    const ended = after.sessions.filter((x) => ready.some((t) => t.id === x.task)).length;
+    return `${ready.length} merged, their ${ended} sessions ended; ${await shot(page, "12-merged")}`;
   });
 
   await step(page, "12a. Details tab: rules, branch, pull request, sessions, audit lines", "real UI and audit", async () => {
@@ -315,6 +322,10 @@ test("owner test script", async ({ page }) => {
     for (const text of ["What this task may do", t.branch, `#${t.pull_request.number}`, "feature.txt", "Check before it can say done"])
       await expect(panel.getByText(text, { exact: false }).first()).toBeVisible();
     if (session) await expect(panel.getByText(session.id).first()).toBeVisible();
+    // A merged task's session is not shown as Working.
+    await expect(panel.locator(".card", { hasText: "Sessions" }).getByText("Working")).toHaveCount(0);
+    // Stage 2 is off in this run: the login really in use is the worker's own.
+    await expect(panel.getByText("no login to lend yet")).toBeVisible();
     for (const action of ["pull_request.open", "task.merge", "git.push.refused"])
       await expect(panel.getByText(action).first()).toBeVisible();
     return `${t.id}: branch, #${t.pull_request.number}, session ${session?.id}, audit lines shown; ${await shot(page, "12a-details")}`;

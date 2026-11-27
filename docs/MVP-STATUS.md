@@ -135,10 +135,13 @@ Latest run (2026-11-27, after item 1 of the post-MVP batch):
 - **Tests:** a broker test checks that another task's lines stay out. The e2e step 12a checks
   the tab on a merged task.
 
-Seen while building it, not fixed:
-- A merged task's session stays live on its worker and shows Working until the worker stops it.
-- "Agent login" shows the worker's setting ("through the broker"), even while stage 2 is off and
-  the Mac's own login is used.
+Seen while building it, then fixed:
+- **A merged task's session stayed live** and showed Working. Merging now ends the task's
+  sessions, the same way Stop does. The e2e step 12 checks that no session of a merged task is
+  live.
+- **"Agent login" showed the worker's setting** ("through the broker"), even while stage 2 was
+  off. It now shows the login in effect: the worker's own login until the website has a token to
+  lend. The e2e step 12a checks it.
 
 **`muster attach <session>` (item 5).**
 - **What it does:** in any terminal on the worker's computer, it shows that session's live

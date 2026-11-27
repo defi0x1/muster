@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { api, useMe } from "../api";
+import { api, useMe, useVault } from "../api";
 import type { Message } from "../gen/Message";
 import type { Say } from "../gen/Say";
 import type { Snapshot } from "../gen/Snapshot";
@@ -10,7 +10,7 @@ import type { Task } from "../gen/Task";
 import type { AuditEvent } from "../gen/AuditEvent";
 import type { Worker } from "../gen/Worker";
 import { useApply } from "../live";
-import { LOGIN, openPullRequestLabel, sessionStatus, taskDetail, taskStatus } from "../status";
+import { loginInEffect, openPullRequestLabel, sessionStatus, taskDetail, taskStatus } from "../status";
 import { NeedsYou } from "./Chat";
 import { clock, St, useAct } from "./common";
 import { Screen } from "./Screen";
@@ -168,6 +168,7 @@ function Details({ s, t, w }: { s: Snapshot; t: Task; w?: Worker }) {
     queryFn: () => api.get<AuditEvent[]>(`/api/audit?task=${encodeURIComponent(t.id)}`),
     refetchInterval: 5000,
   });
+  const vault = useVault().data;
   const plan = s.plans.find((p) => p.id === t.plan);
   const sessions = s.sessions.filter((x) => x.task === t.id).sort((a, b) => a.started_ms - b.started_ms);
   const events = q.data ?? [];
@@ -185,7 +186,7 @@ function Details({ s, t, w }: { s: Snapshot; t: Task; w?: Worker }) {
         <div className="kv">
           <span>Runs on</span><span>{w?.name ?? "no worker yet"}</span>
           <span>Agent</span><span>{t.agent === "claude" ? "Claude Code" : t.agent}</span>
-          <span>Agent login</span><span>{w ? LOGIN[w.agent_login] : "-"}</span>
+          <span>Agent login</span><span>{w ? loginInEffect(w.agent_login, vault) : "-"}</span>
           <span>Changes only</span><span className="mono">{t.owned_paths.join("  ") || "no files"}</span>
           <span>Branch</span><span className="mono">{t.branch}</span>
           <span>Pull request</span><span>{t.pull_request ? <a className="lnk" href={t.pull_request.url} target="_blank" rel="noreferrer">#{t.pull_request.number}</a> : "none yet"}</span>

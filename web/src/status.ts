@@ -82,6 +82,14 @@ export const LOGIN: Record<AgentLogin, string> = {
   own: "The login already on this worker",
 };
 
+/** The login a new session really gets (ADR-026): the website lends one only once a token is
+ * stored and has not ended; until then every session uses the login already on the worker. */
+export function loginInEffect(login: AgentLogin, v?: VaultStatus): string {
+  if (login === "own") return LOGIN.own;
+  const lendable = !!v?.present && (v.days_left === null || v.days_left > 0);
+  return lendable ? LOGIN[login] : `${LOGIN.own} (the website has no login to lend yet)`;
+}
+
 /** Where pull requests live, in a sentence: "GitHub" only when the forge is GitHub. */
 export const forgeName = (forge: ForgeKind | undefined): string => (forge === "github" ? "GitHub" : "the local forge");
 

@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { api, useSnapshot } from "../api";
+import { api, useSnapshot, useVault } from "../api";
 import type { AgentLogin } from "../gen/AgentLogin";
 import type { Snapshot } from "../gen/Snapshot";
 import type { Worker } from "../gen/Worker";
 import type { WorkerSettings } from "../gen/WorkerSettings";
 import { useApply } from "../live";
-import { LOGIN, taskStatus, workerStatus } from "../status";
+import { LOGIN, loginInEffect, taskStatus, workerStatus } from "../status";
 import { ago, St, useAct } from "./common";
 
 const activeTasks = (s: Snapshot, w: Worker) =>
@@ -83,6 +83,7 @@ function WorkerCard({ s, w }: { s: Snapshot; w: Worker }) {
 export function WorkerPage({ id }: { id: string }) {
   const s = useSnapshot().data!;
   const [tab, setTab] = useState<"overview" | "settings">("overview");
+  const vault = useVault().data;
   const w = s.workers.find((x) => x.id === id);
   if (!w) return <div className="pad muted">No worker {id}. <Link to="/workers">All workers</Link></div>;
   const tasks = s.tasks.filter((t) => t.worker === w.id);
@@ -107,7 +108,7 @@ export function WorkerPage({ id }: { id: string }) {
                 <span>State</span><span><St s={workerStatus(w)} /></span>
                 <span>Folder</span><span className="mono">{w.folder}</span>
                 <span>Runs as</span><span>{w.scope === "folder" ? "one folder (terminal tab)" : "the whole computer"}</span>
-                <span>Agent login</span><span>{LOGIN[w.agent_login]}</span>
+                <span>Agent login</span><span>{loginInEffect(w.agent_login, vault)}</span>
                 <span>Last seen</span><span>{ago(w.last_seen_ms)}</span>
                 <span>Key</span><span className="mono ell">{w.fingerprint}</span>
                 <span>Sessions</span><span>{sessions.length} running</span>
