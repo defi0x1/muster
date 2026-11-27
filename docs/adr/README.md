@@ -32,3 +32,4 @@ ADRs are immutable. To change a decision, change the spec in a PR and add a new 
 | [ADR-024](024-broker-cloud-or-local.md) | The broker runs in the cloud or on the person's computer; local workers are split by folder | Accepted |
 | [ADR-025](025-first-build-simple.md) | The first build keeps it simple | Accepted |
 | [ADR-026](026-lease-through-broker-proxy.md) | A lease is a per-session bearer for a credential proxy on the broker | Accepted |
+| [ADR-027](027-macos-app-tauri-shell.md) | The macOS app is a small Tauri 2 shell around the `muster` binary | Accepted |

@@ -63,6 +63,23 @@ To use a real GitHub repository, follow `docs/SETUP.md`. What works and what doe
   `~/muster-workers/one`. Each worker gets its own clone.
 - Run `muster doctor` again: it checks all of these.
 
+## Run it as a Mac app
+
+```sh
+cargo xtask app          # web UI, muster, then target/app/Muster.app (unsigned)
+open target/app/Muster.app
+```
+
+The first launch asks for a data folder (default `~/Library/Application Support/Muster`) and,
+optionally, a worker folder. It runs `muster doctor` and shows any `fix:` line in the window.
+Then it starts the broker on 127.0.0.1 (7777 when free) and shows the website. The menu bar icon
+has Open Muster, the status, Start/Stop and Quit. Closing the window keeps Muster in the menu bar.
+Quit stops the broker and the worker it started.
+
+If a broker already runs on the same data folder, the app opens that one and leaves it running.
+Logs are in `<data folder>/logs/`. The app's own test: `cargo build -p muster && cargo test
+--manifest-path app/Cargo.toml` (macOS only). Design: ADR-027.
+
 ## Where things are
 | Path | What |
 |---|---|

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Muster</title>
+<link rel="stylesheet" href="setup.css">
+</head>
+<body>
+<main>
+  <h1>Muster</h1>
+  <p class="lead">Runs the broker on this Mac (127.0.0.1 only) and opens its website here.</p>
+
+  <section id="form" hidden>
+    <label>Data folder</label>
+    <div class="row"><code id="data"></code><button id="pick-data">Change…</button></div>
+    <p class="hint">The database, the audit log and the fake forge live here.</p>
+
+    <label>Worker folder <span class="hint">(optional)</span></label>
+    <div class="row"><code id="folder">None</code><button id="pick-folder">Choose…</button><button id="clear-folder" hidden>Remove</button></div>
+    <p class="hint">A Git repository a local worker serves. You can also run <code>muster worker</code> in a terminal.</p>
+
+    <button id="start" class="primary">Start Muster</button>
+  </section>
+
+  <p id="busy" hidden>Starting… checking this Mac, then starting the broker.</p>
+
+  <section id="errors" hidden>
+    <h2>Fix these first</h2>
+    <ul id="lines"></ul>
+    <p class="hint">Then press Start again. Logs are in the data folder, under <code>logs/</code>.</p>
+  </section>
+</main>
+<script src="setup.js"></script>
+</body>
+</html>

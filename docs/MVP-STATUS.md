@@ -23,6 +23,33 @@ These steps were checked from a fresh clone of `main`:
 - `cargo build --release`: 49 s on an M4 Pro.
 - The result is one 15 MB binary.
 
+## Mac app (after the MVP)
+
+`cargo xtask app` builds an unsigned `target/app/Muster.app` (25 MB): a Tauri 2 shell in `app/`
+with `muster` bundled next to it (ADR-027). The window shows the broker's own website, and the
+menu bar has Open Muster, the status (port and workers), Start/Stop and Quit.
+- **First launch:** pick the data folder and, optionally, a worker folder. `muster doctor` runs
+  first, and its `fix:` lines show in the window.
+- **One broker per data folder:** `muster broker` takes `<data>/broker.lock`. A second broker is
+  refused with "Muster is already running on <port>". The app reuses a running broker and does not
+  stop it on Quit.
+- **The broker now also stops cleanly on SIGTERM.** New `/api/health`, with no sign-in and
+  counts only.
+- **Checked:**
+  - The smoke test (`app/tests/smoke.rs`) starts the app, waits for health, quits, and checks that
+    the port and lock are released.
+  - By hand: the bundled `.app` finds its sidecar, a running broker is reused, and a second broker
+    is refused.
+- **Not checked:**
+  - The first-run window and the menu bar by eye: this terminal has no screen recording
+    permission.
+  - Starting a worker from the app in a live run.
+  - The app in CI: it needs macOS and a window server.
+- **Accepted:**
+  - If the app is killed instead of quit, its children keep running; the next launch reuses the
+    broker.
+  - GitHub sign-in happens inside the app window.
+
 ## Live run, step by step
 
 Real Claude Code (the owner's own login, stage 1), three workers in three folders (`coder`,
@@ -110,7 +137,7 @@ Not confirmed or not fixed (kept as known limits):
 
 ## Decisions taken during the build
 
-All of these were decided by agentics-70 for the owner, and are recorded in the spec and ADR-013 to ADR-026.
+All of these were decided by agentics-70 for the owner, and are recorded in the spec and ADR-013 to ADR-027.
 - **Transport.** WebSocket over localhost, no QUIC or mTLS yet.
 - **Pairing.** ed25519 key per worker folder, a confirmed code, and a signed challenge on every connection.
 - **Leases.** A credential proxy on the broker by default, an env token as the fallback, or the worker's own login (ADR-026). The first build uses the own login.
@@ -127,6 +154,7 @@ All of these were decided by agentics-70 for the owner, and are recorded in the 
 - **Lending a login from the broker (stage 2)** is built: the vault, the credential proxy at `/lease/anthropic/*` with 403 on revoke, and the worker lease env. It is tested only against a fake upstream. It is off until the owner pastes a `claude setup-token` token in Settings > Connections; until then every session uses the Mac's own login.
 - **Codex.** Not installed on this Mac, so it is untested. Only the Claude driver exists.
 - **Out for now (spec):** QUIC and the TCP 443 fallback, Linux and Windows, the shared storage layer, sandbox hardening, several people, a cloud broker, a web IDE, passkeys.
+- **Mac app.** Signing, notarization, auto-start at login, auto-update, and Windows and Linux apps are not built. More than one worker from the app is not built either; run more with `muster worker` in a terminal.
 - **`muster attach <session>`.** Not built. The tab shows its sessions; switch between them with Ctrl-].
 - **Website.** The command palette, pause and resume, and retry are not built. The Files and Details task tabs are not built either.
 - **Steps and sessions are kept in memory**, so a broker restart signs the person out. Tasks, plans, approvals and the audit log are on disk.

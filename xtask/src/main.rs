@@ -51,8 +51,9 @@ fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
         Some("check-boundaries") => check_boundaries(),
         Some("build") => build(),
+        Some("app") => app(),
         _ => {
-            eprintln!("usage: cargo xtask check-boundaries | build");
+            eprintln!("usage: cargo xtask check-boundaries | build | app");
             ExitCode::FAILURE
         }
     }
@@ -81,6 +82,79 @@ fn build() -> ExitCode {
     }
     eprintln!("built target/release/muster");
     ExitCode::SUCCESS
+}
+
+/// `build`, then the macOS app (its own workspace in app/), then an unsigned
+/// target/app/Muster.app with the `muster` binary next to the app's own (the sidecar).
+fn app() -> ExitCode {
+    if build() != ExitCode::SUCCESS {
+        return ExitCode::FAILURE;
+    }
+    if !run(
+        "cargo",
+        &["build", "--release", "--manifest-path", "app/Cargo.toml"],
+    ) {
+        return ExitCode::FAILURE;
+    }
+    match bundle() {
+        Ok(path) => {
+            eprintln!("built {path} (unsigned)");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("bundling the app failed: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cmd: &str, args: &[&str]) -> bool {
+    eprintln!("> {cmd} {}", args.join(" "));
+    match std::process::Command::new(cmd).args(args).status() {
+        Ok(s) if s.success() => true,
+        Ok(s) => {
+            eprintln!("`{cmd}` failed: {s}");
+            false
+        }
+        Err(e) => {
+            eprintln!("cannot run `{cmd}`: {e}");
+            false
+        }
+    }
+}
+
+const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Muster</string>
+  <key>CFBundleDisplayName</key><string>Muster</string>
+  <key>CFBundleIdentifier</key><string>local.muster.app</string>
+  <key>CFBundleExecutable</key><string>muster-app</string>
+  <key>CFBundleIconFile</key><string>icon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.0.0</string>
+  <key>CFBundleVersion</key><string>0.0.0</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+"#;
+
+fn bundle() -> std::io::Result<String> {
+    let app = std::path::Path::new("target/app/Muster.app");
+    if app.exists() {
+        std::fs::remove_dir_all(app)?;
+    }
+    let macos = app.join("Contents/MacOS");
+    let resources = app.join("Contents/Resources");
+    std::fs::create_dir_all(&macos)?;
+    std::fs::create_dir_all(&resources)?;
+    std::fs::write(app.join("Contents/Info.plist"), INFO_PLIST)?;
+    std::fs::copy("app/target/release/muster-app", macos.join("muster-app"))?;
+    std::fs::copy("target/release/muster", macos.join("muster"))?;
+    std::fs::copy("app/icons/icon.icns", resources.join("icon.icns"))?;
+    Ok(app.display().to_string())
 }
 
 fn check_boundaries() -> ExitCode {

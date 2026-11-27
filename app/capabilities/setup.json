@@ -1,0 +1,6 @@
+{
+  "identifier": "setup",
+  "description": "The local setup page only. The broker's website (http://127.0.0.1) gets no IPC.",
+  "windows": ["main"],
+  "permissions": ["allow-status", "allow-choose-folder", "allow-start"]
+}
