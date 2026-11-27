@@ -294,6 +294,41 @@ async fn message_to_an_offline_worker_is_queued_until_it_returns() {
 }
 
 #[tokio::test]
+async fn message_to_an_idle_online_worker_starts_a_short_session() {
+    let tb = common::start().await;
+    let mut a = tb.pair("alpha").await;
+
+    let (code, body) = tb
+        .person("POST", "/api/say", r#"{"text":"@alpha please review"}"#)
+        .await;
+    assert_eq!(code, 200);
+    assert!(serde_json::from_str::<Message>(&body).unwrap().queued);
+
+    let start = match a.next().await {
+        BrokerMsg::StartSession(start) => start,
+        other => panic!("{other:?}"),
+    };
+    assert!(start.owned_paths.is_empty());
+    a.send(&WorkerMsg::SessionStarted {
+        session: start.session.clone(),
+    })
+    .await;
+    match a.next().await {
+        BrokerMsg::Deliver { session, text, .. } => {
+            assert_eq!(session, start.session);
+            assert_eq!(text, "please review");
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // A second message while that session lives goes straight to it, no second task.
+    tb.person("POST", "/api/say", r#"{"text":"@alpha and this"}"#)
+        .await;
+    assert!(matches!(a.next().await, BrokerMsg::Deliver { .. }));
+    assert_eq!(tb.snapshot().await.tasks.len(), 1);
+}
+
+#[tokio::test]
 async fn peer_say_is_relayed_and_audited_with_the_rule() {
     let tb = common::start().await;
     let mut a = tb.pair("alpha").await;

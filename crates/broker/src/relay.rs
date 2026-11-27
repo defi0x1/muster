@@ -703,8 +703,12 @@ impl Broker {
             }
             _ => false,
         };
+        let mut wake = None;
         if !sent && let Some(worker) = worker {
             msg.queued = true;
+            if matches!(target, Target::Worker(_)) && self.is_idle_online(&worker) {
+                wake = Some(worker.clone());
+            }
             let q = Queued {
                 message: msg.id.clone(),
                 worker,
@@ -721,7 +725,44 @@ impl Broker {
         self.state().add_message(msg.clone());
         self.save_message(&msg).await;
         self.live(Live::Message(msg.clone()));
+        if let Some(worker) = wake {
+            self.start_message_session(worker, from).await;
+        }
         msg
+    }
+
+    /// Online, no live session, and no task of its own waiting or starting.
+    fn is_idle_online(&self, worker: &WorkerId) -> bool {
+        let st = self.state();
+        st.conns.contains_key(worker)
+            && st.live_session_of(worker).is_none()
+            && !st.tasks.values().any(|t| {
+                t.worker.as_ref() == Some(worker)
+                    && matches!(t.status, TaskStatus::Queued | TaskStatus::Working)
+            })
+    }
+
+    /// A message to an idle worker starts a short session for it; the queued message is
+    /// delivered when the session binds. It owns no paths, so it can read and reply, not change.
+    async fn start_message_session(&self, worker: WorkerId, from: &str) {
+        self.add_task(Task {
+            id: TaskId(String::new()),
+            title: format!("Message from {from}"),
+            goal: "A message for you follows. Act on it and reply with the send tool. \
+                   This task owns no files."
+                .into(),
+            kind: TaskKind::Planned,
+            status: TaskStatus::Queued,
+            worker: Some(worker),
+            agent: Agent::Claude,
+            branch: String::new(),
+            owned_paths: Vec::new(),
+            pull_request: None,
+            reason: Some("A message arrived while the worker had no session.".into()),
+            plan: None,
+        })
+        .await;
+        self.start_queued().await;
     }
 
     /// Deliver messages queued for this session, or for its worker, now that it is bound.

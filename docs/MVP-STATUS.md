@@ -80,7 +80,7 @@ Run on the build with every review fix in place. Two workers took part: coder (n
 - **Plan from roles:** the request was only "add divide() … use my workers as their roles suggest". The communicator planned coder's task and said reviewer would review once the pull request was open.
 - **First review attempt failed:** reviewer's first session exited at the folder-trust dialog. The worker sent Down and Enter before the dialog took input, so Enter chose "No, exit"; coder had only been lucky. **Fixed in d7cc79f:** the worker now presses Enter only once the screen shows "Yes" selected, and has a unit test plus a fake that redraws the marker.
 - **Second review attempt passed:** after the fix, reviewer checked out `origin/muster/<coder task>` and ran the tests on coder's code. It wrote `REVIEW.md` (pull request #2) and sent coder its verdict ("APPROVE" with two nits) through the `send` tool. Coder then applied the nits by itself.
-- **Gap, not fixed:** a message to a worker that is online but has no session waits in the queue, so the communicator's first "please review" stayed queued. Proposed fix: a message to an idle worker starts a short session for it, or becomes a task that owns a notes file.
+- **Gap, fixed after run 3:** a message to a worker that is online but has no session used to wait in the queue, so the communicator's first "please review" stayed queued. Now such a message starts a short task on that worker ("Message from …", no owned paths, so it can read and reply but not change files), and the message is delivered when the session starts. Messages to an offline worker still wait. Test: `message_to_an_idle_online_worker_starts_a_short_session`. Not yet tried in a live run.
 
 ## Security review (four reviewers who did not write the code)
 
