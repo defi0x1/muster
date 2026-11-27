@@ -47,6 +47,8 @@ pub fn router(b: Broker) -> Router {
         .route("/api/approvals/{id}", post(approval_decide))
         .route("/api/tasks/{id}/stop", post(task_stop))
         .route("/api/tasks/{id}/retry", post(task_retry))
+        .route("/api/tasks/{id}/pause", post(task_pause))
+        .route("/api/tasks/{id}/resume", post(task_resume))
         .route("/api/tasks/{id}/merge", post(task_merge))
         .route("/api/workers/{id}/settings", put(worker_settings))
         .route("/api/sessions/{id}/steps", get(session_steps))
@@ -656,6 +658,7 @@ async fn task_stop(
             .collect();
         let task = set_task_status(&mut st, &tid, TaskStatus::Stopped)
             .ok_or_else(|| fail(StatusCode::NOT_FOUND, "No such task"))?;
+        st.paused_by_person.remove(&tid);
         // The stop holds: each session ends and is unbound here, so its worker's later frames
         // (SessionStarted, Pushed, approvals) are refused and audited.
         let mut stops = Vec::new();
@@ -748,6 +751,94 @@ async fn task_retry(
     )
     .await;
     b.start_queued().await;
+    Ok(Json(task))
+}
+
+async fn task_pause(
+    State(b): State<Broker>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<String>,
+) -> Res<Task> {
+    pause_or_resume(b, caller, id, true).await
+}
+
+async fn task_resume(
+    State(b): State<Broker>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<String>,
+) -> Res<Task> {
+    pause_or_resume(b, caller, id, false).await
+}
+
+/// Pause: the worker SIGSTOPs each live session's agent group, and the task shows Paused until
+/// the person resumes it (a reconnect does not resume it). Resume: SIGCONT, back to Working, or
+/// Needs you when an approval is still open.
+async fn pause_or_resume(b: Broker, caller: Caller, id: String, pause: bool) -> Res<Task> {
+    b.allow(caller, Action::PauseTask, &id).await?;
+    let tid = TaskId(id.clone());
+    let (task, sends) = {
+        let mut st = b.state();
+        let status = st
+            .tasks
+            .get(&tid)
+            .map(|t| t.status)
+            .ok_or_else(|| fail(StatusCode::NOT_FOUND, "No such task"))?;
+        let ok = if pause {
+            matches!(status, TaskStatus::Working | TaskStatus::NeedsYou)
+        } else {
+            status == TaskStatus::Paused && st.paused_by_person.contains(&tid)
+        };
+        if !ok {
+            let why = if pause {
+                "Only a working task can be paused"
+            } else {
+                "Only a task you paused can be resumed; a task paused by sleep resumes when its worker wakes"
+            };
+            return Err(fail(StatusCode::CONFLICT, why));
+        }
+        let sends: Vec<_> = st
+            .sessions
+            .values()
+            .filter(|s| s.info.task.as_ref() == Some(&tid))
+            .filter_map(|s| st.session_tx(&s.info.id).map(|tx| (s.info.id.clone(), tx)))
+            .collect();
+        if sends.is_empty() {
+            return Err(fail(
+                StatusCode::CONFLICT,
+                "The task's worker is not connected",
+            ));
+        }
+        let next = if pause {
+            st.paused_by_person.insert(tid.clone());
+            TaskStatus::Paused
+        } else {
+            st.paused_by_person.remove(&tid);
+            let open = st
+                .approvals
+                .values()
+                .any(|a| a.task.as_ref() == Some(&tid) && a.state == ApprovalState::Open);
+            if open {
+                TaskStatus::NeedsYou
+            } else {
+                TaskStatus::Working
+            }
+        };
+        let task = set_task_status(&mut st, &tid, next)
+            .ok_or_else(|| fail(StatusCode::NOT_FOUND, "No such task"))?;
+        (task, sends)
+    };
+    for (session, tx) in sends {
+        let msg = if pause {
+            BrokerMsg::Pause { session }
+        } else {
+            BrokerMsg::Resume { session }
+        };
+        let _ = tx.send(msg).await;
+    }
+    b.save(db::TASK, &id, &task).await;
+    let action = if pause { "task.pause" } else { "task.resume" };
+    b.record(actor(caller), action, &id, "kept", None).await;
+    b.live(Live::Task(task.clone()));
     Ok(Json(task))
 }
 

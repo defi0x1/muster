@@ -44,7 +44,7 @@ export function TaskPanel({ s, t }: { s: Snapshot; t: Task }) {
         </div>
         <div className="row" style={{ justifyContent: "space-between", flexWrap: "nowrap" }}>
           <h2 className="ell">{t.title}</h2>
-          <St s={taskStatus(t, w)} detail={taskDetail(t)} />
+          <St s={taskStatus(t, w)} detail={taskDetail(t, w)} />
         </div>
         {t.status === "stopped" ? (
           <div className="banner">
@@ -66,13 +66,18 @@ export function TaskPanel({ s, t }: { s: Snapshot; t: Task }) {
           <div className="eyebrow">Goal (fixed)</div>
           <p>{t.goal}</p>
           <p className="muted s">
-            {t.id} · on {w?.name ?? "no worker yet"} · changes only {t.owned_paths.join(", ") || "nothing"}
+            {t.id} · on {w?.name ?? "no worker yet"} · {t.owned_paths.length ? `changes only ${t.owned_paths.join(", ")}` : "changes no files"}
             {t.kind === "own_session" ? " · started from the worker's tab" : ""}. A new request becomes a new task.
           </p>
           {t.reason ? <p className="muted s">Why this worker: {t.reason}</p> : null}
         </div>
         <NeedsYou s={s} task={t.id} />
-        {running ? <Controls id={t.id} stopping={stop.isPending} onStop={() => stop.mutate(undefined)} /> : null}
+        {t.status === "paused" && !away ? (
+          <div className="banner">
+            <div><b>You paused this task</b><p>The agent is stopped where it was. Nothing is lost.</p></div>
+          </div>
+        ) : null}
+        {running ? <Controls t={t} away={away} stopping={stop.isPending} onStop={() => stop.mutate(undefined)} /> : null}
         <div className="stabs" role="tablist">
           {(["conversation", "screen", "changes"] as const).map((k) => (
             <button key={k} className="chip" role="tab" aria-pressed={tab === k} aria-selected={tab === k} onClick={() => setTab(k)}>
@@ -99,9 +104,14 @@ export function TaskPanel({ s, t }: { s: Snapshot; t: Task }) {
 }
 
 /** Stop, and a note to the agent (sent as @task in the chat, F-4). */
-function Controls({ id, stopping, onStop }: { id: string; stopping: boolean; onStop: () => void }) {
+function Controls({ t, away, stopping, onStop }: { t: Task; away: boolean; stopping: boolean; onStop: () => void }) {
+  const id = t.id;
   const [note, setNote] = useState("");
   const apply = useApply();
+  const paused = t.status === "paused";
+  // Pause stops the agent's processes on the worker (SIGSTOP); Resume continues them.
+  const pause = useAct(() => api.post<Task>(`/api/tasks/${id}/${paused ? "resume" : "pause"}`), (r) => apply({ type: "task", ...r }));
+  const canPause = !away && (paused || t.status === "working" || t.status === "needs_you");
   const send = useAct((text: string) => api.post<Message>("/api/say", { text: `@${id} ${text}` } satisfies Say), (m) => {
     apply({ type: "message", ...m });
     setNote("");
@@ -109,6 +119,9 @@ function Controls({ id, stopping, onStop }: { id: string; stopping: boolean; onS
   const submit = () => note.trim() && !send.isPending && send.mutate(note.trim());
   return (
     <div className="row">
+      {canPause ? (
+        <button className="btn sm" disabled={pause.isPending} onClick={() => pause.mutate(undefined)}>{paused ? "Resume" : "Pause"}</button>
+      ) : null}
       <button className="btn sm bad" disabled={stopping} onClick={onStop}>Stop</button>
       <input type="text" value={note} placeholder="Tell the agent something" aria-label="Note for the agent" style={{ flex: 1, minWidth: 160 }}
         onChange={(e) => setNote(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()} />

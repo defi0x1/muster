@@ -104,7 +104,7 @@ export function Graph({ s, forge, onTask, onWorker }: { s: Snapshot; forge?: For
     );
   });
   if (!ws.length) out.push(node(WX, cy - 30, WW, 60, "No workers yet", "add one in Workers", "off"));
-  out.push(node(GX, gy - 24, 70, 48, where, s.repository ? "connected" : "not linked", s.repository ? "" : "off"));
+  out.push(node(GX, gy - 24, 70, 48, forge === "github" ? "GitHub" : "Forge", s.repository ? (forge === "github" ? "connected" : "local") : "not linked", s.repository ? "" : "off"));
 
   return (
     <div className="diagbox">

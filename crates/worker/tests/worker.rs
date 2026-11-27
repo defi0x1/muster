@@ -1069,3 +1069,60 @@ async fn auto_commit_has_the_owner_identity_and_no_trailer() {
     );
     w.shutdown().await;
 }
+
+/// `ps` state: T means stopped (SIGSTOP).
+fn stopped(pid: i32) -> bool {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().starts_with('T')
+}
+
+#[tokio::test]
+async fn pause_stops_the_agent_group_and_stop_still_works() {
+    let fx = Fixture::new();
+    let mut b = FakeBroker::start(0, false).await;
+    let w = Worker::spawn(&fx.folder, &b.url(), &[], &fake_agent_cmd());
+    b.wait_for("proof", is_welcomed).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let log = fx.log("pause");
+    b.send(fx.start("s-pause", "t-pause", &format!("log={}", log.display())));
+    let agent: i32 = wait_file(&log.join("pid")).await.trim().parse().unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    b.send(BrokerMsg::Pause {
+        session: sid("s-pause"),
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(stopped(agent), "agent {agent} is not stopped");
+    b.send(BrokerMsg::Resume {
+        session: sid("s-pause"),
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!stopped(agent), "agent {agent} did not continue");
+
+    // Stopping a paused task: SIGCONT follows SIGTERM, so it ends without the SIGKILL wait.
+    b.send(BrokerMsg::Pause {
+        session: sid("s-pause"),
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let t0 = tokio::time::Instant::now();
+    b.send(BrokerMsg::Stop {
+        session: sid("s-pause"),
+    });
+    b.wait_for("stopped", |m| {
+        matches!(
+            m,
+            WorkerMsg::SessionEnded {
+                outcome: Outcome::Stopped,
+                ..
+            }
+        )
+    })
+    .await;
+    assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!alive(agent));
+    w.shutdown().await;
+}

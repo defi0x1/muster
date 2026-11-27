@@ -109,13 +109,28 @@ Latest run (2026-11-27, after item 1 of the post-MVP batch):
 - The e2e run checks it with step 12b: a fake agent fails once, then the retry opens its own
   pull request.
 
+**Pause and resume (item 3).**
+- **Controls.** A working task has **Pause** next to Stop, and a paused one has **Resume**
+  (prototype). The worker sends SIGSTOP, or SIGCONT, to the agent's process group.
+- **Display.** The task shows the banner "You paused this task". Its status reads Asleep ·
+  paused by you: the spec allows only six status words, so the detail tells it apart from a
+  pause by sleep.
+- **Reconnect.** A pause by the person holds when the worker reconnects; only Resume ends it.
+  Stopping a paused task sends SIGCONT after SIGTERM, so it ends without the SIGKILL wait.
+- **Audit.** `task.pause` and `task.resume` are recorded.
+- **Tests.** A worker test checks the agent is really stopped (`ps` state T) and continues. The
+  e2e step 11b pauses and resumes a task from the website.
+- **Limit.** Only the agent's group is paused. A tool process that left the group (setsid, a
+  daemon) keeps running until Stop, which finds it by its session tag.
+
 Found by the run, and fixed:
 - **The app ignored SIGTERM.** Killing it (Activity Monitor, `kill`) left the broker and worker
   running. SIGTERM and SIGINT now go through Quit.
 - **Short-session title.** The task a message starts was titled "Message from coder/t-…"; it now
   names the worker.
-- **The graph said "GitHub" with the fake forge.** It now says "Local forge" unless the forge is
-  GitHub.
+- **The graph said "GitHub" with the fake forge.** It now says "Forge · local", and "the local
+  forge" in the line under it, unless the forge is GitHub.
+- **A task that owns no files** said "changes only nothing"; it now says "changes no files".
 
 ## Live run, step by step
 
@@ -223,7 +238,7 @@ All of these were decided by agentics-70 for the owner, and are recorded in the 
 - **Out for now (spec):** QUIC and the TCP 443 fallback, Linux and Windows, the shared storage layer, sandbox hardening, several people, a cloud broker, a web IDE, passkeys.
 - **Mac app.** Signing, notarization, auto-start at login, auto-update, and Windows and Linux apps are not built. More than one worker from the app is not built either; run more with `muster worker` in a terminal.
 - **`muster attach <session>`.** Not built. The tab shows its sessions; switch between them with Ctrl-].
-- **Website.** The command palette and pause and resume are not built. The Files and Details task tabs are not built either.
+- **Website.** The command palette is not built. The Files and Details task tabs are not built either.
 - **Steps and sessions are kept in memory**, so a broker restart signs the person out. Tasks, plans, approvals and the audit log are on disk.
 
 ## Known limits (accepted)

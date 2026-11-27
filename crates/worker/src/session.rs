@@ -131,10 +131,18 @@ impl Ctx {
 pub enum Cmd {
     Input(Vec<u8>),
     Deliver(String),
-    Decide { approval: ApprovalId, allow: bool },
+    Decide {
+        approval: ApprovalId,
+        allow: bool,
+    },
     Snapshot,
-    Resize { cols: u16, rows: u16 },
+    Resize {
+        cols: u16,
+        rows: u16,
+    },
     Stop,
+    /// true: SIGSTOP the agent's group; false: SIGCONT.
+    Pause(bool),
     OwnTask(TaskId),
     OwnGit(String),
 }
@@ -917,6 +925,10 @@ impl Actor {
                 }
             }
             Cmd::Stop => self.stop().await,
+            Cmd::Pause(pause) => {
+                os::pause_group(self.parts.pid, pause);
+                self.set_state(if pause { "paused by you" } else { "working" });
+            }
             Cmd::OwnTask(task) => {
                 let branch = task.branch();
                 match git::git(&self.parts.wt, &["branch", "-m", &branch]).await {

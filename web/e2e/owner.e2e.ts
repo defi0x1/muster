@@ -179,7 +179,7 @@ test("owner test script", async ({ page }) => {
     if (!short) throw new Error("reviewer got no session for the message");
     await page.goto("/");
     // The graph names the forge it really uses (the fake one here, never "GitHub").
-    await expect(page.getByRole("img", { name: /Graph/ })).toContainText("Local forge");
+    await expect(page.getByRole("img", { name: /Graph/ })).toContainText("the local forge");
     return `${said.length} peer.say in the audit log; reviewer woke for "${short.title}"; ${await shot(page, "09-graph")}`;
   });
 
@@ -230,6 +230,23 @@ test("owner test script", async ({ page }) => {
     const recorded = (await audit(page)).some((e) => e.action.startsWith("session.control"));
     if (!recorded) throw new Error("taking control is not in the audit log");
     return `typed line reached the agent, control recorded; ${sh}`;
+  });
+
+  await step(page, "11b. Pause and resume a task", "fake agent, real SIGSTOP/SIGCONT on the worker", async () => {
+    const t = (await snapshot(page)).tasks.find((x) => x.title === "Message from coder" && x.status === "working");
+    if (!t) throw new Error("no working task to pause");
+    await page.goto(`/tasks/${t.id}`);
+    await page.getByRole("button", { name: "Pause" }).click();
+    await expect(page.getByText("You paused this task")).toBeVisible();
+    await expect(page.getByText("paused by you").first()).toBeVisible();
+    const sh = await shot(page, "11b-paused");
+    await page.getByRole("button", { name: "Resume" }).click();
+    await until("working again", 10_000, async () => (await snapshot(page)).tasks.find((x) => x.id === t.id)?.status === "working");
+    const a = await until("pause and resume in the audit log", 10_000, async () => {
+      const e = (await audit(page)).filter((e) => e.target === t.id && (e.action === "task.pause" || e.action === "task.resume"));
+      return e.length === 2 ? e : null;
+    });
+    return `${t.id}: ${a.map((e) => e.action).join(", ")}; ${sh}`;
   });
 
   await step(page, "12. Merge the pull requests", "fake forge (real git merge)", async () => {

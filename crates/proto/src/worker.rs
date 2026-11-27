@@ -129,6 +129,14 @@ pub enum BrokerMsg {
     Stop {
         session: SessionId,
     },
+    /// The person paused the task: SIGSTOP the agent's process group.
+    Pause {
+        session: SessionId,
+    },
+    /// SIGCONT the agent's process group.
+    Resume {
+        session: SessionId,
+    },
     /// An own session got its task and branch.
     OwnSessionTask {
         session: SessionId,

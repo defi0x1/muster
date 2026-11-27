@@ -498,3 +498,41 @@ async fn retry_starts_a_failed_task_again_on_a_new_branch() {
     let third: muster_proto::api::Task = serde_json::from_str(&body).unwrap();
     assert_eq!(third.id.0, format!("{}-3", first.id));
 }
+
+#[tokio::test]
+async fn pause_holds_across_a_reconnect_until_resume() {
+    let tb = common::start().await;
+    let mut a = tb.pair("alpha").await;
+    let s = tb.start_session(&mut a, "src").await;
+    let t = tb.snapshot().await.tasks[0].id.clone();
+    let status = |snap: muster_proto::api::Snapshot| snap.tasks[0].status;
+    use muster_proto::api::TaskStatus;
+
+    let (code, _) = tb
+        .person("POST", &format!("/api/tasks/{t}/resume"), "")
+        .await;
+    assert_eq!(code, 409, "nothing to resume yet");
+    let (code, _) = tb
+        .person("POST", &format!("/api/tasks/{t}/pause"), "")
+        .await;
+    assert_eq!(code, 200);
+    assert!(matches!(a.next().await, BrokerMsg::Pause { session } if session == s));
+    assert_eq!(status(tb.snapshot().await), TaskStatus::Paused);
+
+    // The worker drops and comes back: a pause by the person holds.
+    let a = tb.reconnect(a).await;
+    let mut a = a;
+    a.send(&WorkerMsg::SessionStarted { session: s.clone() })
+        .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(status(tb.snapshot().await), TaskStatus::Paused);
+
+    let (code, _) = tb
+        .person("POST", &format!("/api/tasks/{t}/resume"), "")
+        .await;
+    assert_eq!(code, 200);
+    assert!(matches!(a.next().await, BrokerMsg::Resume { session } if session == s));
+    assert_eq!(status(tb.snapshot().await), TaskStatus::Working);
+    assert_eq!(tb.audited("task.pause", &t.0).await, 1);
+    assert_eq!(tb.audited("task.resume", &t.0).await, 1);
+}

@@ -56,8 +56,9 @@ export function sessionStatus(s: Session): Status {
   }
 }
 
-/** A short plain-words detail next to a task's status word. */
-export function taskDetail(t: Task): string {
+/** A short plain-words detail next to a task's status word. A paused task on a worker that is
+ * connected was paused by the person; on an asleep or offline worker, by sleep. */
+export function taskDetail(t: Task, w?: Worker): string {
   switch (t.status) {
     case "queued":
       return "waiting for a free worker";
@@ -66,7 +67,7 @@ export function taskDetail(t: Task): string {
     case "merged":
       return "merged";
     case "paused":
-      return "paused, will resume";
+      return w && w.state !== "asleep" && w.state !== "offline" ? "paused by you" : "paused, will resume";
     case "stopped":
       return "stopped by you";
     default:
@@ -81,8 +82,8 @@ export const LOGIN: Record<AgentLogin, string> = {
   own: "The login already on this worker",
 };
 
-/** Where pull requests live, as the graph names it: "GitHub" only when the forge is GitHub. */
-export const forgeName = (forge: ForgeKind | undefined): string => (forge === "github" ? "GitHub" : "Local forge");
+/** Where pull requests live, in a sentence: "GitHub" only when the forge is GitHub. */
+export const forgeName = (forge: ForgeKind | undefined): string => (forge === "github" ? "GitHub" : "the local forge");
 
 /** The pull request link's words: "Open on GitHub" only when the forge is GitHub. */
 export const openPullRequestLabel = (forge: ForgeKind | undefined): string =>

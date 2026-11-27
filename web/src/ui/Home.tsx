@@ -103,7 +103,7 @@ function Pairings({ s }: { s: Snapshot }) {
 
 function TaskRow({ s, t, sel }: { s: Snapshot; t: Task; sel: boolean }) {
   const w = s.workers.find((x) => x.id === t.worker);
-  const detail = taskDetail(t);
+  const detail = taskDetail(t, w);
   return (
     <div className={`trow${sel ? " sel" : ""}`}>
       <div><St s={taskStatus(t, w)} /></div>

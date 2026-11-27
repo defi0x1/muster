@@ -329,6 +329,8 @@ fn on_broker(
             rows,
         } => route(sessions, &session, Cmd::Resize { cols, rows }),
         BrokerMsg::Stop { session } => route(sessions, &session, Cmd::Stop),
+        BrokerMsg::Pause { session } => route(sessions, &session, Cmd::Pause(true)),
+        BrokerMsg::Resume { session } => route(sessions, &session, Cmd::Pause(false)),
         BrokerMsg::OwnSessionTask { session, task } => {
             route(sessions, &session, Cmd::OwnTask(task))
         }

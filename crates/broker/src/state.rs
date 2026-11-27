@@ -1,7 +1,7 @@
 //! In-memory state behind one std mutex. Never held across an await: callers mutate, collect
 //! what to send or save, drop the guard, then do the I/O.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use muster_proto::api::{
     Approval, Message, Pairing, Plan, Session, SessionState, Snapshot, Step, Task, TaskStatus,
@@ -65,6 +65,9 @@ pub struct State {
     pub conns: HashMap<WorkerId, Conn>,
     pub pairings: BTreeMap<String, Pending>,
     pub tasks: BTreeMap<TaskId, Task>,
+    /// Tasks the person paused (Pause): they stay paused when their worker reconnects, unlike a
+    /// pause from sleep (R-07).
+    pub paused_by_person: HashSet<TaskId>,
     /// Git proxy secret -> task (ADR-019).
     pub secrets: HashMap<String, TaskId>,
     pub task_secret: HashMap<TaskId, String>,

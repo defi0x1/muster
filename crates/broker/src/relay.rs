@@ -296,9 +296,11 @@ impl Broker {
             let s = set_session_state(&mut st, session, SessionState::Working);
             let task = st.sessions.get(session).and_then(|s| s.info.task.clone());
             let task = task.filter(|t| {
-                !st.tasks
-                    .get(t)
-                    .is_some_and(|t| settled(t) || crate::git::ended(t.status))
+                !st.paused_by_person.contains(t)
+                    && !st
+                        .tasks
+                        .get(t)
+                        .is_some_and(|t| settled(t) || crate::git::ended(t.status))
             });
             let t = task.and_then(|t| set_task_status(&mut st, &t, TaskStatus::Working));
             (s, t)
@@ -827,7 +829,9 @@ pub(crate) fn fresh_task_id(st: &St) -> TaskId {
 
 /// [`set_task_status`] for a worker's report (working, needs you): an ended task stays ended.
 fn set_live_status(st: &mut St, t: &TaskId, status: TaskStatus) -> Option<Task> {
-    if st.tasks.get(t).is_some_and(|x| crate::git::ended(x.status)) {
+    if st.paused_by_person.contains(t)
+        || st.tasks.get(t).is_some_and(|x| crate::git::ended(x.status))
+    {
         return None;
     }
     set_task_status(st, t, status)

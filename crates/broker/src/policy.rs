@@ -17,6 +17,8 @@ pub enum Action {
     StopTask,
     /// Start a failed or stopped task again, as a new attempt.
     RetryTask,
+    /// Pause or resume a running task.
+    PauseTask,
     ConfirmPairing,
     DecidePlan,
     DecideApproval,
@@ -89,6 +91,7 @@ mod tests {
             Action::Say,
             Action::StopTask,
             Action::RetryTask,
+            Action::PauseTask,
         ] {
             assert!(!api(Caller::Communicator, a).allow, "{a:?}");
             assert!(api(Caller::Person, a).allow, "{a:?}");

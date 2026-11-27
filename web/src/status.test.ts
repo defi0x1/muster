@@ -1,11 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { forgeName, openPullRequestLabel, vaultLine } from "./status";
+import { forgeName, openPullRequestLabel, taskDetail, vaultLine } from "./status";
+import type { Task } from "./gen/Task";
+import type { Worker } from "./gen/Worker";
 import type { VaultStatus } from "./gen/VaultStatus";
+
+describe("taskDetail", () => {
+  it("tells a pause by the person from a pause by sleep", () => {
+    const t = { status: "paused", pull_request: null } as unknown as Task;
+    const w = (state: string) => ({ state }) as unknown as Worker;
+    expect(taskDetail(t, w("ready"))).toBe("paused by you");
+    expect(taskDetail(t, w("working"))).toBe("paused by you");
+    expect(taskDetail(t, w("asleep"))).toBe("paused, will resume");
+    expect(taskDetail(t, w("offline"))).toBe("paused, will resume");
+  });
+});
 
 describe("forgeName", () => {
   it("says GitHub only for the GitHub forge", () => {
     expect(forgeName("github")).toBe("GitHub");
-    expect(forgeName("fake")).toBe("Local forge");
+    expect(forgeName("fake")).toBe("the local forge");
   });
 });
 

@@ -64,6 +64,14 @@ fn alive(pid: i32) -> bool {
     Pid::from_raw(pid).is_some_and(|p| rustix::process::test_kill_process(p).is_ok())
 }
 
+/// Pause (SIGSTOP) or resume (SIGCONT) the agent's process group.
+pub fn pause_group(root: i32, pause: bool) {
+    if let Some(p) = Pid::from_raw(root) {
+        let sig = if pause { Signal::STOP } else { Signal::CONT };
+        let _ = rustix::process::kill_process_group(p, sig);
+    }
+}
+
 /// The SP-2 stop rule: snapshot the tree, SIGTERM the agent's group, wait up to `grace`, then
 /// SIGKILL every process group in the snapshot (and any process left whose group is ours).
 pub async fn kill_tree(root: i32, grace: Duration) {
@@ -71,6 +79,8 @@ pub async fn kill_tree(root: i32, grace: Duration) {
     let own = rustix::process::getpgrp().as_raw_nonzero().get();
     if let Some(p) = Pid::from_raw(root) {
         let _ = rustix::process::kill_process_group(p, Signal::TERM);
+        // A paused group handles TERM only once it runs again.
+        let _ = rustix::process::kill_process_group(p, Signal::CONT);
     }
     let deadline = tokio::time::Instant::now() + grace;
     while tokio::time::Instant::now() < deadline && tree.iter().any(|p| alive(p.pid)) {
