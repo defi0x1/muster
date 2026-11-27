@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { openPullRequestLabel, vaultLine } from "./status";
+import { forgeName, openPullRequestLabel, vaultLine } from "./status";
 import type { VaultStatus } from "./gen/VaultStatus";
+
+describe("forgeName", () => {
+  it("says GitHub only for the GitHub forge", () => {
+    expect(forgeName("github")).toBe("GitHub");
+    expect(forgeName("fake")).toBe("Local forge");
+  });
+});
 
 describe("openPullRequestLabel", () => {
   it("names GitHub only for the GitHub forge", () => {

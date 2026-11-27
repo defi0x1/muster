@@ -1,8 +1,11 @@
 import type { ReactNode } from "react";
 import type { Snapshot } from "../gen/Snapshot";
+import type { ForgeKind } from "../gen/ForgeKind";
+import { forgeName } from "../status";
 
 /** Port of meshHero() from docs/prototype/proto3.js: you, the communicator and the broker, the workers with their sessions, GitHub. */
-export function Graph({ s, onTask, onWorker }: { s: Snapshot; onTask: (id: string) => void; onWorker: (id: string) => void }) {
+export function Graph({ s, forge, onTask, onWorker }: { s: Snapshot; forge?: ForgeKind; onTask: (id: string) => void; onWorker: (id: string) => void }) {
+  const where = forgeName(forge);
   const ws = s.workers.slice(0, 6);
   const n = Math.max(ws.length, 1);
   const act = ws.map((w) => s.sessions.filter((x) => x.worker === w.id && !x.communicator && x.state !== "ended").slice(0, 3));
@@ -56,7 +59,7 @@ export function Graph({ s, onTask, onWorker }: { s: Snapshot; onTask: (id: strin
   out.push(
     <path key={k++} className="pedge" d={`M${CX + CW / 2} ${coreY + 52} L${CX + CW / 2} ${by} L${GX + 35} ${by} L${GX + 35} ${gy + 24}`} />,
     <text key={k++} className="gtxt" x={(CX + CW / 2 + GX + 35) / 2} y={by - 5} textAnchor="middle" style={{ fontSize: 10 }}>
-      code pushed to GitHub by the broker (Git proxy)
+      code pushed to {where} by the broker (Git proxy)
     </text>,
   );
 
@@ -101,11 +104,11 @@ export function Graph({ s, onTask, onWorker }: { s: Snapshot; onTask: (id: strin
     );
   });
   if (!ws.length) out.push(node(WX, cy - 30, WW, 60, "No workers yet", "add one in Workers", "off"));
-  out.push(node(GX, gy - 24, 70, 48, "GitHub", s.repository ? "connected" : "not linked", s.repository ? "" : "off"));
+  out.push(node(GX, gy - 24, 70, 48, where, s.repository ? "connected" : "not linked", s.repository ? "" : "off"));
 
   return (
     <div className="diagbox">
-      <svg viewBox={`0 0 646 ${H + 12}`} role="img" aria-label="Graph: you, the communicator and the broker, the workers with their agent sessions, and GitHub">
+      <svg viewBox={`0 0 646 ${H + 12}`} role="img" aria-label={`Graph: you, the communicator and the broker, the workers with their agent sessions, and ${where}`}>
         {out}
       </svg>
     </div>

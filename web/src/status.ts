@@ -81,6 +81,9 @@ export const LOGIN: Record<AgentLogin, string> = {
   own: "The login already on this worker",
 };
 
+/** Where pull requests live, as the graph names it: "GitHub" only when the forge is GitHub. */
+export const forgeName = (forge: ForgeKind | undefined): string => (forge === "github" ? "GitHub" : "Local forge");
+
 /** The pull request link's words: "Open on GitHub" only when the forge is GitHub. */
 export const openPullRequestLabel = (forge: ForgeKind | undefined): string =>
   forge === "github" ? "Open on GitHub" : "Open pull request";

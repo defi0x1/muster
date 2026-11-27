@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useSnapshot, useVault } from "../api";
+import { useMe, useSnapshot, useVault } from "../api";
 import type { Snapshot } from "../gen/Snapshot";
 import type { Task } from "../gen/Task";
 import { taskDetail, taskStatus } from "../status";
@@ -15,6 +15,7 @@ import { needCount } from "./Shell";
 export function Home({ taskId }: { taskId?: string }) {
   const s = useSnapshot().data!;
   const navigate = useNavigate();
+  const forge = useMe().data?.forge;
   if (!s.workers.length && !s.tasks.length)
     return (
       <div className="pad">
@@ -59,6 +60,7 @@ export function Home({ taskId }: { taskId?: string }) {
           <div style={{ padding: 10 }}>
             <Graph
               s={s}
+              forge={forge}
               onTask={(id) => void navigate({ to: "/tasks/$taskId", params: { taskId: id } })}
               onWorker={(id) => void navigate({ to: "/workers/$workerId", params: { workerId: id } })}
             />
