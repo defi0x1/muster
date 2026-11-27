@@ -248,6 +248,20 @@ impl Audit {
             .collect()
     }
 
+    /// The last `limit` events that `keep` selects, oldest first, from memory.
+    pub fn matching(&self, keep: impl Fn(&AuditEvent) -> bool, limit: usize) -> Vec<AuditEvent> {
+        let recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out: Vec<AuditEvent> = recent
+            .iter()
+            .rev()
+            .filter(|e| keep(e))
+            .take(limit)
+            .cloned()
+            .collect();
+        out.reverse();
+        out
+    }
+
     /// How many batches were written and synced.
     pub fn flushes(&self) -> u64 {
         self.flushes.load(Ordering::Relaxed)

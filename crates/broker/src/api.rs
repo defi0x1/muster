@@ -1026,10 +1026,47 @@ async fn pull_page(State(b): State<Broker>, Path(n): Path<u64>) -> Response {
 #[derive(Deserialize)]
 struct AuditQuery {
     after: Option<u64>,
+    /// Only what concerns this task (its Details tab).
+    task: Option<String>,
 }
 
 async fn audit(State(b): State<Broker>, Query(q): Query<AuditQuery>) -> Json<Vec<AuditEvent>> {
-    Json(b.0.audit.after(q.after.unwrap_or(0), 500))
+    let Some(task) = q.task else {
+        return Json(b.0.audit.after(q.after.unwrap_or(0), 500));
+    };
+    // The task, its sessions, its approvals and its branch, as targets; the task in an actor
+    // (`worker/task`) or a detail (`task=`, `new=`).
+    let tid = TaskId(task.clone());
+    let mut ids: std::collections::HashSet<String> =
+        [task.clone(), format!("refs/heads/{}", tid.branch())].into();
+    {
+        let st = b.state();
+        ids.extend(
+            st.sessions
+                .values()
+                .filter(|s| s.info.task.as_ref() == Some(&tid))
+                .map(|s| s.info.id.0.clone()),
+        );
+        ids.extend(
+            st.approvals
+                .values()
+                .filter(|a| a.task.as_ref() == Some(&tid))
+                .map(|a| a.id.0.clone()),
+        );
+    }
+    let in_actor = format!("/{task}");
+    let in_detail = [format!("task={task}"), format!("new={task}")];
+    Json(b.0.audit.matching(
+        |e| {
+            ids.contains(&e.target)
+                || e.actor.ends_with(&in_actor)
+                || e.detail.as_deref().is_some_and(|d| {
+                    d.split_whitespace()
+                        .any(|w| in_detail.iter().any(|x| x == w))
+                })
+        },
+        500,
+    ))
 }
 
 /// One task of a plan as the communicator writes it: the worker by name or id.

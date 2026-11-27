@@ -261,6 +261,22 @@ test("owner test script", async ({ page }) => {
     return `${ready.length} merged; ${await shot(page, "12-merged")}`;
   });
 
+  await step(page, "12a. Details tab: rules, branch, pull request, sessions, audit lines", "real UI and audit", async () => {
+    const s = await snapshot(page);
+    const t = s.tasks.find((x) => x.title.startsWith("coder"));
+    if (!t || !t.pull_request) throw new Error("no merged coder task");
+    const session = s.sessions.find((x) => x.task === t.id);
+    await page.goto(`/tasks/${t.id}`);
+    await page.getByRole("tab", { name: "Details" }).click();
+    const panel = page.getByRole("complementary", { name: "Task" });
+    for (const text of ["What this task may do", t.branch, `#${t.pull_request.number}`, "feature.txt", "Check before it can say done"])
+      await expect(panel.getByText(text, { exact: false }).first()).toBeVisible();
+    if (session) await expect(panel.getByText(session.id).first()).toBeVisible();
+    for (const action of ["pull_request.open", "task.merge", "git.push.refused"])
+      await expect(panel.getByText(action).first()).toBeVisible();
+    return `${t.id}: branch, #${t.pull_request.number}, session ${session?.id}, audit lines shown; ${await shot(page, "12a-details")}`;
+  });
+
   await step(page, "12b. A failed task: Retry starts a new attempt on a new branch", "fake agent fails once", async () => {
     await page.goto("/");
     const input = page.getByLabel("Ask the communicator");

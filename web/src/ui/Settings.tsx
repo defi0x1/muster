@@ -128,6 +128,22 @@ function ClaudeLogin() {
 
 const ROUTE_PILL: Record<string, string> = { kept: "good", "passes through": "warn", direct: "info" };
 
+/** Audit lines, newest first. Also the task's Details tab. */
+export function AuditLines({ events }: { events: AuditEvent[] }) {
+  return (
+    <div className="wire">
+      {[...events].reverse().slice(0, 300).map((a) => (
+        <div className="w" key={a.seq}>
+          <span className="t">{clock(a.at_ms)}</span>
+          <span className="mono ell">{a.actor} → {a.target}</span>
+          <span className="k"><span className={`pill ${ROUTE_PILL[a.route] ?? ""}`}>{a.route}</span></span>
+          <span>{a.action}{a.rule ? <span className="muted"> · rule {a.rule}</span> : null}{a.detail ? <span className="muted"> · {a.detail}</span> : null}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Audit() {
   const q = useQuery({ queryKey: ["audit"], queryFn: () => api.get<AuditEvent[]>("/api/audit") });
   return (
@@ -142,16 +158,7 @@ function Audit() {
       ) : q.isError ? (
         <div className="note">Could not read the audit log: {q.error.message}</div>
       ) : q.data.length ? (
-        <div className="wire">
-          {[...q.data].reverse().slice(0, 300).map((a) => (
-            <div className="w" key={a.seq}>
-              <span className="t">{clock(a.at_ms)}</span>
-              <span className="mono ell">{a.actor} → {a.target}</span>
-              <span className="k"><span className={`pill ${ROUTE_PILL[a.route] ?? ""}`}>{a.route}</span></span>
-              <span>{a.action}{a.rule ? <span className="muted"> · rule {a.rule}</span> : null}</span>
-            </div>
-          ))}
-        </div>
+        <AuditLines events={q.data} />
       ) : (
         <div className="muted s">Nothing yet.</div>
       )}

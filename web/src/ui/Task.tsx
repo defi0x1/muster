@@ -7,13 +7,16 @@ import type { Say } from "../gen/Say";
 import type { Snapshot } from "../gen/Snapshot";
 import type { Step } from "../gen/Step";
 import type { Task } from "../gen/Task";
+import type { AuditEvent } from "../gen/AuditEvent";
+import type { Worker } from "../gen/Worker";
 import { useApply } from "../live";
-import { openPullRequestLabel, taskDetail, taskStatus } from "../status";
+import { LOGIN, openPullRequestLabel, sessionStatus, taskDetail, taskStatus } from "../status";
 import { NeedsYou } from "./Chat";
 import { clock, St, useAct } from "./common";
 import { Screen } from "./Screen";
+import { AuditLines } from "./Settings";
 
-type Tab = "conversation" | "screen" | "changes";
+type Tab = "conversation" | "screen" | "changes" | "details";
 
 /** S-06 Task, shown in the side panel of Home. */
 export function TaskPanel({ s, t }: { s: Snapshot; t: Task }) {
@@ -79,7 +82,7 @@ export function TaskPanel({ s, t }: { s: Snapshot; t: Task }) {
         ) : null}
         {running ? <Controls t={t} away={away} stopping={stop.isPending} onStop={() => stop.mutate(undefined)} /> : null}
         <div className="stabs" role="tablist">
-          {(["conversation", "screen", "changes"] as const).map((k) => (
+          {(["conversation", "screen", "changes", "details"] as const).map((k) => (
             <button key={k} className="chip" role="tab" aria-pressed={tab === k} aria-selected={tab === k} onClick={() => setTab(k)}>
               {k[0].toUpperCase() + k.slice(1)}
             </button>
@@ -95,8 +98,10 @@ export function TaskPanel({ s, t }: { s: Snapshot; t: Task }) {
           ) : (
             <div className="note">No live session for this task.</div>
           )
-        ) : (
+        ) : tab === "changes" ? (
           <Changes t={t} worker={w?.name} />
+        ) : (
+          <Details s={s} t={t} w={w} />
         )}
       </div>
     </aside>
@@ -153,6 +158,76 @@ function Steps({ sessionId }: { sessionId: string }) {
         )}
       </div>
     </div>
+  );
+}
+
+/** S-06 Task: details. What the task may do, its check, its sessions and the audit lines about it. */
+function Details({ s, t, w }: { s: Snapshot; t: Task; w?: Worker }) {
+  const q = useQuery({
+    queryKey: ["audit", t.id],
+    queryFn: () => api.get<AuditEvent[]>(`/api/audit?task=${encodeURIComponent(t.id)}`),
+    refetchInterval: 5000,
+  });
+  const plan = s.plans.find((p) => p.id === t.plan);
+  const sessions = s.sessions.filter((x) => x.task === t.id).sort((a, b) => a.started_ms - b.started_ms);
+  const events = q.data ?? [];
+  const at = (action: string) => events.find((e) => e.action === action)?.at_ms;
+  const times: [string, number | undefined][] = [
+    ["First activity", events[0]?.at_ms],
+    ["Pull request opened", at("pull_request.open")],
+    ["Merged", at("task.merge")],
+    ["Last activity", events.length > 1 ? events[events.length - 1].at_ms : undefined],
+  ];
+  return (
+    <>
+      <div className="card">
+        <h3>What this task may do</h3>
+        <div className="kv">
+          <span>Runs on</span><span>{w?.name ?? "no worker yet"}</span>
+          <span>Agent</span><span>{t.agent === "claude" ? "Claude Code" : t.agent}</span>
+          <span>Agent login</span><span>{w ? LOGIN[w.agent_login] : "-"}</span>
+          <span>Changes only</span><span className="mono">{t.owned_paths.join("  ") || "no files"}</span>
+          <span>Branch</span><span className="mono">{t.branch}</span>
+          <span>Pull request</span><span>{t.pull_request ? <a className="lnk" href={t.pull_request.url} target="_blank" rel="noreferrer">#{t.pull_request.number}</a> : "none yet"}</span>
+          <span>Plan</span><span>{plan ? `${plan.id}: ${plan.summary}` : "none (started from a message or the worker's tab)"}</span>
+          <span>Work area</span><span>its own copy of the repository on the worker</span>
+          <span>Worker context</span><span>{w?.role || w?.context ? [w.role, w.context].filter(Boolean).join(": ") : "none"}</span>
+        </div>
+      </div>
+      <div className="card">
+        <h3>Check before it can say done</h3>
+        <p className="muted">No check runs in this build. Review the pull request before you merge it.</p>
+      </div>
+      <div className="card">
+        <h3>Sessions</h3>
+        {sessions.length ? (
+          <div className="kv">
+            {sessions.map((x) => [
+              <span key={`${x.id}-k`} className="mono">{x.id}</span>,
+              <span key={`${x.id}-v`}><St s={sessionStatus(x)} /> started {clock(x.started_ms)}</span>,
+            ])}
+          </div>
+        ) : (
+          <p className="muted">No session yet.</p>
+        )}
+        <div className="kv" style={{ marginTop: 8 }}>
+          {times.filter(([, ms]) => ms).map(([k, ms]) => [
+            <span key={`${k}-k`}>{k}</span>,
+            <span key={`${k}-v`}>{clock(ms as number)}</span>,
+          ])}
+        </div>
+      </div>
+      <div className="card soft">
+        <h3>Activity details</h3>
+        {q.isError ? (
+          <div className="note">Could not read the audit log: {q.error.message}</div>
+        ) : events.length ? (
+          <AuditLines events={events} />
+        ) : (
+          <p className="muted">{q.isPending ? "Loading…" : "Nothing yet."}</p>
+        )}
+      </div>
+    </>
   );
 }
 

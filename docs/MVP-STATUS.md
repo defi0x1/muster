@@ -123,6 +123,23 @@ Latest run (2026-11-27, after item 1 of the post-MVP batch):
 - **Limit.** Only the agent's group is paused. A tool process that left the group (setsid, a
   daemon) keeps running until Stop, which finds it by its session tag.
 
+**Details tab (item 4).**
+- **What this task may do:** where it runs, the agent and its login, the owned paths, the branch,
+  the pull request, the plan, and the worker context.
+- **Check before it can say done:** this build has no check step, and the card says so.
+- **Sessions:** each with its state and start time. Timings come from the audit log: first
+  activity, pull request opened, merged, last activity.
+- **Activity details:** the audit lines about this task. `GET /api/audit?task=<id>` selects them:
+  its id, sessions, approvals and branch as targets, `worker/task` actors, and `task=` or `new=`
+  details.
+- **Tests:** a broker test checks that another task's lines stay out. The e2e step 12a checks
+  the tab on a merged task.
+
+Seen while building it, not fixed:
+- A merged task's session stays live on its worker and shows Working until the worker stops it.
+- "Agent login" shows the worker's setting ("through the broker"), even while stage 2 is off and
+  the Mac's own login is used.
+
 Found by the run, and fixed:
 - **The app ignored SIGTERM.** Killing it (Activity Monitor, `kill`) left the broker and worker
   running. SIGTERM and SIGINT now go through Quit.
@@ -238,7 +255,7 @@ All of these were decided by agentics-70 for the owner, and are recorded in the 
 - **Out for now (spec):** QUIC and the TCP 443 fallback, Linux and Windows, the shared storage layer, sandbox hardening, several people, a cloud broker, a web IDE, passkeys.
 - **Mac app.** Signing, notarization, auto-start at login, auto-update, and Windows and Linux apps are not built. More than one worker from the app is not built either; run more with `muster worker` in a terminal.
 - **`muster attach <session>`.** Not built. The tab shows its sessions; switch between them with Ctrl-].
-- **Website.** The command palette is not built. The Files and Details task tabs are not built either.
+- **Website.** The command palette is not built. The Files task tab is not built either (no storage layer yet).
 - **Steps and sessions are kept in memory**, so a broker restart signs the person out. Tasks, plans, approvals and the audit log are on disk.
 
 ## Known limits (accepted)

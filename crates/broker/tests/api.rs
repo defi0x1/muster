@@ -536,3 +536,59 @@ async fn pause_holds_across_a_reconnect_until_resume() {
     assert_eq!(tb.audited("task.pause", &t.0).await, 1);
     assert_eq!(tb.audited("task.resume", &t.0).await, 1);
 }
+
+#[tokio::test]
+async fn audit_for_one_task_has_its_sessions_and_approvals_only() {
+    let tb = common::start().await;
+    let mut a = tb.pair("alpha").await;
+    let mut b = tb.pair("beta").await;
+    let sa = tb.start_session(&mut a, "a").await;
+    let _sb = tb.start_session(&mut b, "b").await;
+    let snap = tb.snapshot().await;
+    let ta = snap
+        .tasks
+        .iter()
+        .find(|t| t.owned_paths == ["a"])
+        .unwrap()
+        .id
+        .clone();
+    let tb_id = snap
+        .tasks
+        .iter()
+        .find(|t| t.owned_paths == ["b"])
+        .unwrap()
+        .id
+        .clone();
+    a.send(&WorkerMsg::PermissionAsk {
+        session: sa.clone(),
+        approval: ApprovalId("ap-1".into()),
+        tool: "Bash".into(),
+        summary: "ls".into(),
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    tb.person("POST", &format!("/api/tasks/{ta}/stop"), "")
+        .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let (code, body) = tb.person("GET", &format!("/api/audit?task={ta}"), "").await;
+    assert_eq!(code, 200);
+    let events: Vec<muster_proto::api::AuditEvent> = serde_json::from_str(&body).unwrap();
+    let has = |action: &str, target: &str| {
+        events
+            .iter()
+            .any(|e| e.action == action && e.target == target)
+    };
+    assert!(has("session.bind", &sa.0), "{events:?}");
+    assert!(has("approval.ask", "ap-1"));
+    assert!(has("task.stop", &ta.0));
+    assert!(
+        !events
+            .iter()
+            .any(|e| e.target == tb_id.0 || e.actor.ends_with(&*tb_id.0))
+    );
+    assert!(
+        events.windows(2).all(|w| w[0].seq < w[1].seq),
+        "oldest first"
+    );
+}
