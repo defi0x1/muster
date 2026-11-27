@@ -105,6 +105,13 @@ elif "plan e2e" in prompt:
         {"title": "%s: %s" % (w, f), "goal": "%s log=%s/%s" % (g, base, w), "worker": w,
          "reason": "e2e", "owned_paths": [f]} for (w, f, g) in tasks if w in names]})
     answer = ("Refused: " if err else "Proposed: ") + text
+elif "plan retry" in prompt:
+    # cargo xtask e2e: the first attempt fails, a retry works.
+    base = next((t[4:] for t in prompt.split() if t.startswith("log=")), "/tmp/muster-e2e")
+    text, err = call("propose_plan", {"summary": "flaky", "tasks": [
+        {"title": "app-worker: flaky.txt", "goal": "fail-once write=flaky.txt log=%s/flaky" % base,
+         "worker": "app-worker", "reason": "e2e", "owned_paths": ["flaky.txt"]}]})
+    answer = ("Refused: " if err else "Proposed: ") + text
 elif "plan bad" in prompt:
     text, err = call("propose_plan", {"summary": "overlap", "tasks": [
         {"title": "one", "goal": "g", "worker": "alpha", "reason": "r", "owned_paths": ["src"]},

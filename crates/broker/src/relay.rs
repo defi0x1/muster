@@ -513,9 +513,10 @@ impl Broker {
         secret
     }
 
-    /// Create a queued task (from an approved plan) with its Git proxy secret.
+    /// Create a queued task (from an approved plan) with its Git proxy secret. An empty id gets
+    /// a fresh one; a retry brings its own (`<first attempt>-<n>`).
     pub(crate) async fn add_task(&self, mut task: Task) -> Task {
-        {
+        if task.id.0.is_empty() {
             let st = self.state();
             task.id = fresh_task_id(&st);
         }

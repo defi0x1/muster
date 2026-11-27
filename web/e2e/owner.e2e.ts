@@ -244,6 +244,23 @@ test("owner test script", async ({ page }) => {
     return `${ready.length} merged; ${await shot(page, "12-merged")}`;
   });
 
+  await step(page, "12b. A failed task: Retry starts a new attempt on a new branch", "fake agent fails once", async () => {
+    await page.goto("/");
+    const input = page.getByLabel("Ask the communicator");
+    await input.fill(`plan retry log=${agents}`);
+    await input.press("Enter");
+    await page.getByRole("button", { name: "Approve and run" }).last().click();
+    const failed = await until("a failed task", 60_000, async () => (await snapshot(page)).tasks.find((t) => t.title === "app-worker: flaky.txt" && t.status === "failed"));
+    await page.goto(`/tasks/${failed.id}`);
+    const sh = await shot(page, "12b-failed");
+    await page.getByRole("button", { name: "Retry" }).click();
+    await page.waitForURL(`**/tasks/${failed.id}-2`);
+    const second = await until("the retry's pull request", 60_000, async () => (await snapshot(page)).tasks.find((t) => t.id === `${failed.id}-2` && t.pull_request));
+    const a = (await audit(page)).find((e) => e.action === "task.retry" && e.target === failed.id);
+    if (!a) throw new Error("no task.retry in the audit log");
+    return `${failed.id} failed, ${second.id} on ${second.branch} opened #${second.pull_request?.number}; audit ${a.detail}; ${sh}`;
+  });
+
   await step(page, "13. Close a tab: the worker shows Offline, nothing hangs", "real worker process", async () => {
     if (!testerPid) throw new Error("no tester pid");
     process.kill(testerPid, "SIGHUP");

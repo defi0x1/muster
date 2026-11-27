@@ -101,6 +101,14 @@ Latest run (2026-11-27, after item 1 of the post-MVP batch):
 | C. Quit the app: broker and its worker stop | Pass | real app | port 7777 closed, app worker gone |
 | D. No stray processes | Pass | real | nothing left whose command line names the run folder |
 
+**Retry (item 2).**
+- A failed task has **Retry**, and a stopped task has **Start it again** (prototype words).
+- The new attempt is a new task with the same goal, plan, worker and owned paths. Its id is
+  `<first attempt>-<n>` and its branch `muster/<first attempt>-<n>`.
+- The old task keeps its state, and the audit log records `task.retry` with `new=<id>`.
+- The e2e run checks it with step 12b: a fake agent fails once, then the retry opens its own
+  pull request.
+
 Found by the run, and fixed:
 - **The app ignored SIGTERM.** Killing it (Activity Monitor, `kill`) left the broker and worker
   running. SIGTERM and SIGINT now go through Quit.
@@ -215,10 +223,13 @@ All of these were decided by agentics-70 for the owner, and are recorded in the 
 - **Out for now (spec):** QUIC and the TCP 443 fallback, Linux and Windows, the shared storage layer, sandbox hardening, several people, a cloud broker, a web IDE, passkeys.
 - **Mac app.** Signing, notarization, auto-start at login, auto-update, and Windows and Linux apps are not built. More than one worker from the app is not built either; run more with `muster worker` in a terminal.
 - **`muster attach <session>`.** Not built. The tab shows its sessions; switch between them with Ctrl-].
-- **Website.** The command palette, pause and resume, and retry are not built. The Files and Details task tabs are not built either.
+- **Website.** The command palette and pause and resume are not built. The Files and Details task tabs are not built either.
 - **Steps and sessions are kept in memory**, so a broker restart signs the person out. Tasks, plans, approvals and the audit log are on disk.
 
 ## Known limits (accepted)
+
+- **Dependabot alert #2 (`glib`, `app/Cargo.lock`).** It is in Tauri 2's Linux GTK code, which is
+  never built on macOS, and Tauri 2 pins that version. The owner can dismiss it as not used.
 
 - **Deny rules cannot carve out an exception** (deny beats allow): the worker denies its key, log, clone, session files and the other worktrees that exist when a session starts. Worktrees created later are not covered.
 - **Folder isolation only.** Workers on one computer run as the same user. A session can try to read other folders; the deny rules and approvals stop it, but there is no OS sandbox. In the live run a reviewer tried to list other workers' folders and was denied. Do not test on a repository that holds secrets.

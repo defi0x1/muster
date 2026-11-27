@@ -46,6 +46,7 @@ pub fn router(b: Broker) -> Router {
         .route("/api/plans/{id}/reject", post(plan_reject))
         .route("/api/approvals/{id}", post(approval_decide))
         .route("/api/tasks/{id}/stop", post(task_stop))
+        .route("/api/tasks/{id}/retry", post(task_retry))
         .route("/api/tasks/{id}/merge", post(task_merge))
         .route("/api/workers/{id}/settings", put(worker_settings))
         .route("/api/sessions/{id}/steps", get(session_steps))
@@ -694,6 +695,68 @@ async fn task_stop(
     b.live(Live::Task(task.clone()));
     b.start_queued().await;
     Ok(Json(task))
+}
+
+/// A failed or stopped task starts again as a new task: the same goal, plan, worker and owned
+/// paths, a new id `<first attempt>-<n>` and so a new branch. The old task keeps its state.
+async fn task_retry(
+    State(b): State<Broker>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<String>,
+) -> Res<Task> {
+    b.allow(caller, Action::RetryTask, &id).await?;
+    let (old, new_id) = {
+        let st = b.state();
+        let old = st
+            .tasks
+            .get(&TaskId(id.clone()))
+            .cloned()
+            .ok_or_else(|| fail(StatusCode::NOT_FOUND, "No such task"))?;
+        if !matches!(old.status, TaskStatus::Failed | TaskStatus::Stopped) {
+            return Err(fail(
+                StatusCode::CONFLICT,
+                "Only a failed or stopped task can be retried",
+            ));
+        }
+        if old.kind == TaskKind::OwnSession {
+            return Err(fail(
+                StatusCode::CONFLICT,
+                "A session started in the worker's tab cannot be retried here",
+            ));
+        }
+        let first = attempt_root(&old.id.0);
+        let new_id = (2..)
+            .map(|n| TaskId(format!("{first}-{n}")))
+            .find(|t| !st.tasks.contains_key(t))
+            .ok_or_else(|| fail(StatusCode::CONFLICT, "No attempt number left"))?;
+        (old, new_id)
+    };
+    let task = b
+        .add_task(Task {
+            id: new_id,
+            status: TaskStatus::Queued,
+            branch: String::new(),
+            pull_request: None,
+            ..old.clone()
+        })
+        .await;
+    b.record_detail(
+        actor(caller),
+        "task.retry",
+        &old.id.0,
+        format!("new={}", task.id.0),
+    )
+    .await;
+    b.start_queued().await;
+    Ok(Json(task))
+}
+
+/// `t-ab12cd-3` → `t-ab12cd`: the first attempt's id.
+fn attempt_root(id: &str) -> &str {
+    match id.rsplit_once('-') {
+        Some((root, n)) if root.contains('-') && n.parse::<u32>().is_ok() => root,
+        _ => id,
+    }
 }
 
 async fn task_merge(

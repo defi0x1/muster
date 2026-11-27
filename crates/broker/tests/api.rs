@@ -436,3 +436,65 @@ async fn health_answers_without_sign_in_with_counts_only() {
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v, serde_json::json!({ "ok": true, "workers": 1 }));
 }
+
+#[tokio::test]
+async fn retry_starts_a_failed_task_again_on_a_new_branch() {
+    let tb = common::start().await;
+    let mut a = tb.pair("alpha").await;
+    let s = tb.start_session(&mut a, "src").await;
+    let first = tb.snapshot().await.tasks[0].clone();
+
+    // Not while it works.
+    let (code, _) = tb
+        .person("POST", &format!("/api/tasks/{}/retry", first.id), "")
+        .await;
+    assert_eq!(code, 409);
+
+    a.send(&WorkerMsg::SessionEnded {
+        session: s,
+        outcome: muster_proto::worker::Outcome::Failed,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let (code, body) = tb
+        .person("POST", &format!("/api/tasks/{}/retry", first.id), "")
+        .await;
+    assert_eq!(code, 200, "{body}");
+    let second: muster_proto::api::Task = serde_json::from_str(&body).unwrap();
+    assert_eq!(second.id.0, format!("{}-2", first.id));
+    assert_eq!(second.branch, format!("muster/{}-2", first.id));
+    assert_eq!(
+        (
+            second.goal.clone(),
+            second.plan.clone(),
+            second.owned_paths.clone()
+        ),
+        (
+            first.goal.clone(),
+            first.plan.clone(),
+            first.owned_paths.clone()
+        )
+    );
+    match a.next().await {
+        BrokerMsg::StartSession(start) => assert_eq!(start.task, second.id),
+        other => panic!("{other:?}"),
+    }
+    let audit = tb.audit().await;
+    let retry = audit.iter().find(|e| e.action == "task.retry").unwrap();
+    assert_eq!(retry.target, first.id.0);
+    assert_eq!(
+        retry.detail.as_deref(),
+        Some(&*format!("new={}", second.id))
+    );
+
+    // The old task is still failed; a second retry of it is attempt 3.
+    let snap = tb.snapshot().await;
+    let old = snap.tasks.iter().find(|t| t.id == first.id).unwrap();
+    assert_eq!(old.status, muster_proto::api::TaskStatus::Failed);
+    let (_, body) = tb
+        .person("POST", &format!("/api/tasks/{}/retry", first.id), "")
+        .await;
+    let third: muster_proto::api::Task = serde_json::from_str(&body).unwrap();
+    assert_eq!(third.id.0, format!("{}-3", first.id));
+}

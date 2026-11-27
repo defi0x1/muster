@@ -11,6 +11,7 @@ The prompt (last argument) is a list of tokens that pick the behaviour:
   stubborn         ignore SIGTERM
   mcp              start the MCP server from --mcp-config, call tools/list, send and whoami
                    (with forged `from` and `session` arguments); log the answers to mcp.jsonl
+  fail-once        (needs log=) the first run exits 1 before its turn ends; later runs work
   send=<to>:<text> send a peer message with the MCP send tool (text is URL-encoded, + for space)
 After the turn it sends Stop and then reads typed lines: each line is a new turn, and its
 write=, send= and pushmain tokens run too (cargo xtask e2e uses this for the review flow).
@@ -123,6 +124,10 @@ if "trust" in opts:
             break
 
 run_hook("SessionStart", {"source": "startup", "model": "fake-model"})
+if "fail-once" in opts and log and not os.path.exists(os.path.join(log, "failed-once")):
+    open(os.path.join(log, "failed-once"), "w").write("1")
+    out("Something went wrong.\n")
+    sys.exit(1)
 out("fake agent ready\n? for shortcuts\n")
 if prompt:
     run_hook("UserPromptSubmit", {"prompt": prompt})

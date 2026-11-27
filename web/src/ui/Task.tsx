@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { api, useMe } from "../api";
 import type { Message } from "../gen/Message";
@@ -26,6 +26,15 @@ export function TaskPanel({ s, t }: { s: Snapshot; t: Task }) {
   const running = t.status === "working" || t.status === "needs_you" || t.status === "queued" || t.status === "paused";
   const apply = useApply();
   const stop = useAct(() => api.post<Task>(`/api/tasks/${t.id}/stop`), (r) => apply({ type: "task", ...r }));
+  const navigate = useNavigate();
+  // A new attempt is a new task (same goal, new branch); open it.
+  const retry = useAct(
+    () => api.post<Task>(`/api/tasks/${t.id}/retry`),
+    (r) => {
+      apply({ type: "task", ...r });
+      void navigate({ to: "/tasks/$taskId", params: { taskId: r.id } });
+    },
+  );
 
   return (
     <aside className="wbctx" aria-label="Task">
@@ -40,10 +49,12 @@ export function TaskPanel({ s, t }: { s: Snapshot; t: Task }) {
         {t.status === "stopped" ? (
           <div className="banner">
             <div><b>You stopped this task</b><p>The branch {t.branch} keeps what was done so far. Nothing was merged.</p></div>
+            <div className="row"><button className="btn sm primary" disabled={retry.isPending} onClick={() => retry.mutate(undefined)}>Start it again</button></div>
           </div>
         ) : t.status === "failed" ? (
           <div className="banner bad">
             <div><b>This task failed</b><p>The agent could not finish. Its steps below show where it stopped. Nothing was merged.</p></div>
+            <div className="row"><button className="btn sm primary" disabled={retry.isPending} onClick={() => retry.mutate(undefined)}>Retry</button></div>
           </div>
         ) : null}
         {away ? (
