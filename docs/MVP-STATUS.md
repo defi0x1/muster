@@ -75,7 +75,7 @@ One command, no manual step, about 2 minutes with the build.
 - **Not covered:** the app's window and menu bar. Playwright drives the website in Chrome, not
   the app's webview, and this terminal cannot record the screen.
 
-Latest run (2026-11-27, after item 1 of the post-MVP batch):
+Latest run (2026-11-27, after items 1 to 6 of the post-MVP batch): 26 passed, 0 failed.
 
 | Step | Result | Real or fake | Evidence |
 |---|---|---|---|
@@ -84,19 +84,24 @@ Latest run (2026-11-27, after item 1 of the post-MVP batch):
 | B. Three terminal tabs run `muster worker` | Pass | real workers in a pty | 3 tabs: coder, reviewer, tester |
 | 1. Landing page renders | Pass | real UI | shots/01-landing.png |
 | 2. Continue with GitHub, repository chosen | Pass | fake forge (no GitHub) | signed in, repository local/repo; shots/02-home.png |
-| 3. Workers pair: confirm the code on the website | Pass | real workers, 3 in a pty + 1 from the app | app-worker, coder, reviewer, tester; codes match the terminal for coder, reviewer, tester; first visible after 0.0 s |
+| 3. Workers pair: confirm the code on the website | Pass | real workers, 3 in a pty + 1 from the app | app-worker, coder, reviewer, tester; codes match the terminal for coder, reviewer, tester; first visible after 0.3 s |
 | 4. Workers page: cards and status words | Pass | real UI | shots/04-workers.png |
 | 5. Ask the communicator for a feature, a review and a test; approve the plan | Pass | fake communicator (scripted claude -p) | shots/05-plan.png |
-| 6. Three workers on their own branches at once | Pass | fake agents | 3 tasks, 3 branches, 3 sessions: muster/t-00d9f3, muster/t-28aed1, muster/t-f419a7 |
+| 6. Three workers on their own branches at once | Pass | fake agents | 3 tasks, 3 branches, 3 sessions: muster/t-946873, muster/t-ab0d99, muster/t-ebe95d |
 | 7. Approve a permission request | Pass | fake agent asks (PermissionRequest hook) | shots/07-needs-you.png |
-| 8. One pull request per task | Pass | fake forge | app-worker: app.txt #1, coder: feature.txt #2, tester: test-report.txt #3 |
+| 8. One pull request per task | Pass | fake forge | tester: test-report.txt #3, coder: feature.txt #2, app-worker: app.txt #1 |
 | 9. Worker to worker: reviewer reviews coder's work | Pass | fake agents, real relay and audit | 2 peer.say in the audit log; reviewer woke for "Message from coder"; shots/09-graph.png |
 | 10. A push to main is refused | Pass | real git push with the coder task's own secret, real Git proxy | git push exit 1; audit: git.push.refused rule git.own-branch |
 | 11. Watch a session's live screen and take control | Pass | fake agent in a real pty | typed line reached the agent, control recorded; shots/11-take-control.png |
-| 12. Merge the pull requests | Pass | fake forge (real git merge) | 3 merged; shots/12-merged.png |
+| 11c. `muster attach` in a terminal: watch, take control, type, detach | Pass | real CLI in a pty (script), fake agent | s-61a4ab: watched, typing refused until control, line reached the agent, take and release audited (logs/attach.tty) |
+| 11b. Pause and resume a task | Pass | fake agent, real SIGSTOP/SIGCONT on the worker | t-5e9cd6: task.pause, task.resume; shots/11b-paused.png |
+| 12. Merge the pull requests | Pass | fake forge (real git merge) | 3 merged, their 3 sessions ended; shots/12-merged.png |
+| 12a. Details tab: rules, branch, pull request, sessions, audit lines | Pass | real UI and audit | t-ab0d99: branch, #2, session s-61a4ab, audit lines shown; shots/12a-details.png |
+| 12b. A failed task: Retry starts a new attempt on a new branch | Pass | fake agent fails once | t-a8891d failed, t-a8891d-2 on muster/t-a8891d-2 opened #4; audit new=t-a8891d-2; shots/12b-failed.png |
 | 13. Close a tab: the worker shows Offline, nothing hangs | Pass | real worker process | shots/13-offline.png |
 | 14. Message an offline worker with @: queued | Pass | real relay | shots/14-queued.png |
 | 15. Settings and the audit log render | Pass | real UI | shots/15-audit.png |
+| 15b. Command palette: Cmd or Ctrl and K | Pass | real UI | opened the reviewer worker, switched the theme and back; shots/15b-palette.png |
 | 16. No console errors on any page | Pass | real UI | none |
 | C. Quit the app: broker and its worker stop | Pass | real app | port 7777 closed, app worker gone |
 | D. No stray processes | Pass | real | nothing left whose command line names the run folder |
