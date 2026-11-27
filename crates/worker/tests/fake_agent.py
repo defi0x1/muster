@@ -44,8 +44,16 @@ def out(s):
     sys.stdout.flush()
 
 
+def put(name, text):
+    """Write a whole file at once (temp file, then rename): a test never reads half of it."""
+    tmp = os.path.join(log, "." + name + ".tmp")
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.replace(tmp, os.path.join(log, name))
+
+
 if log:
-    json.dump(args, open(os.path.join(log, "args.json"), "w"))
+    put("args.json", json.dumps(args))
     raw = os.path.join(os.environ.get("TMPDIR", "/tmp"), "muster-fake-env-%d" % os.getpid())
     env = {}
     if os.path.exists(raw):
@@ -53,9 +61,9 @@ if log:
             k, _, v = l.partition("=")
             env[k] = v
         os.remove(raw)
-    json.dump(env, open(os.path.join(log, "env.json"), "w"))
-    open(os.path.join(log, "cwd"), "w").write(cwd)
-    open(os.path.join(log, "pid"), "w").write(str(os.getpid()))
+    put("env.json", json.dumps(env))
+    put("cwd", cwd)
+    put("pid", str(os.getpid()))
 
 transcript = os.path.join(log or "/tmp", "transcript.jsonl")
 common = {

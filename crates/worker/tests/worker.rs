@@ -601,7 +601,8 @@ async fn hostile_repo_config_is_turned_off_by_flags() {
     let i = args.iter().position(|a| a == "--setting-sources").unwrap();
     assert_eq!(args[i + 1], "", "no user, project or local settings");
     assert!(args.contains(&"--strict-mcp-config".to_string()));
-    let env = std::fs::read_to_string(log.join("env.json")).unwrap();
+    // env.json comes after args.json: wait for the file read here.
+    let env = wait_file(&log.join("env.json")).await;
     assert!(!env.contains("T02_CANARY_ENV"));
     // The fixture really is in the worktree, so only the flags keep it out.
     assert!(fx.folder.join(".muster/worktrees/t-h/.mcp.json").exists());
