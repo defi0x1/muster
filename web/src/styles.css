@@ -211,3 +211,17 @@ input::placeholder,textarea::placeholder{color:var(--text-3)}
 
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 .mopt b{white-space:nowrap}
+
+/* Command palette (prototype prod.css) */
+.palov{align-items:flex-start;padding-top:12vh}
+.palov .scrim{position:absolute;inset:0}
+.pal{position:relative;width:min(620px,100%);background:var(--bg-raised);border-radius:12px;box-shadow:var(--shadow-2);overflow:hidden}
+.palq{display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--border-1)}
+.palq .pp{color:var(--term-green);font-weight:600}
+.palq input{flex:1;border:0;height:28px;background:transparent;outline:none;font-size:14px;padding:0}
+.palist{max-height:320px;overflow:auto;padding:6px}
+.pali{display:flex;width:100%;gap:10px;align-items:center;border:0;background:none;text-align:left;padding:7px 10px;border-radius:6px;color:var(--text-1);font-size:13px}
+.pali[aria-selected="true"]{background:var(--accent-bg);color:var(--accent)}
+.pali .plg{color:var(--text-3);min-width:62px;font-size:11px;text-transform:uppercase;letter-spacing:.05em}
+.pali kbd{margin-left:auto}
+.palfoot{display:flex;gap:16px;padding:8px 14px;border-top:1px solid var(--border-1);font-size:11px;color:var(--text-3)}

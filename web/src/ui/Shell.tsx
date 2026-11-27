@@ -4,6 +4,7 @@ import { useMe, useSnapshot } from "../api";
 import { useLive, type LiveState } from "../live";
 import type { Snapshot } from "../gen/Snapshot";
 import { Landing } from "./Landing";
+import { Palette } from "./Palette";
 
 export function Root() {
   const me = useMe();
@@ -61,9 +62,13 @@ function App({ live }: { live: LiveState }) {
         <span className="sb">{working} working</span>
         <span className="grow" />
         <span className="sb">
+          <kbd>&#8984;K</kbd>&nbsp;commands
+        </span>
+        <span className="sb">
           <kbd>g</kbd>&nbsp;<kbd>h</kbd>&nbsp;<kbd>m</kbd>&nbsp;<kbd>s</kbd>&nbsp;go to
         </span>
       </div>
+      <Palette s={s} />
     </div>
   );
 }

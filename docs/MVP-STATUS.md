@@ -162,6 +162,13 @@ Seen while building it, then fixed:
   - The e2e step 11c runs the real command in a pty, takes control, types a line that reaches
     the agent, and detaches.
 
+**Command palette (item 6).**
+- Cmd or Ctrl and K opens it. It holds the prototype's items: go to Home, Workers or Settings,
+  ask the communicator, add a worker, switch theme, and open any task or worker. Arrows move,
+  Enter runs, Esc closes.
+- No new dependency. The matching is a pure function with a unit test, and the e2e step 15b uses
+  the real keys.
+
 Found by the run, and fixed:
 - **The pairing step waited about 28 s** for `script` to flush its transcript; the tabs now run
   `script -F`.
@@ -278,7 +285,7 @@ All of these were decided by agentics-70 for the owner, and are recorded in the 
 - **Codex.** Not installed on this Mac, so it is untested. Only the Claude driver exists.
 - **Out for now (spec):** QUIC and the TCP 443 fallback, Linux and Windows, the shared storage layer, sandbox hardening, several people, a cloud broker, a web IDE, passkeys.
 - **Mac app.** Signing, notarization, auto-start at login, auto-update, and Windows and Linux apps are not built. More than one worker from the app is not built either; run more with `muster worker` in a terminal.
-- **Website.** The command palette is not built. The Files task tab is not built either (no storage layer yet).
+- **Website.** The Files task tab is not built (no storage layer yet).
 - **Steps and sessions are kept in memory**, so a broker restart signs the person out. Tasks, plans, approvals and the audit log are on disk.
 
 ## Known limits (accepted)

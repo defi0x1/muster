@@ -375,6 +375,30 @@ test("owner test script", async ({ page }) => {
     return await shot(page, "15-audit");
   });
 
+  await step(page, "15b. Command palette: Cmd or Ctrl and K", "real UI", async () => {
+    await page.goto("/");
+    // The app listens once it has signed in and drawn Home.
+    await expect(page.getByRole("heading", { name: "Home" })).toBeVisible();
+    await page.keyboard.press("ControlOrMeta+k");
+    const pal = page.getByRole("dialog", { name: "Command palette" });
+    await expect(pal).toBeVisible();
+    await page.keyboard.type("reviewer");
+    const sh = await shot(page, "15b-palette");
+    await page.keyboard.press("Enter");
+    await page.waitForURL(/\/workers\/w-/);
+    await expect(pal).toHaveCount(0);
+    const dark = await page.evaluate(() => !document.documentElement.classList.contains("light"));
+    await page.keyboard.press("ControlOrMeta+k");
+    await page.keyboard.type("theme");
+    await page.keyboard.press("Enter");
+    const light = await page.evaluate(() => document.documentElement.classList.contains("light"));
+    if (light !== dark) throw new Error("the theme did not switch");
+    await page.keyboard.press("ControlOrMeta+k");
+    await page.keyboard.type("theme");
+    await page.keyboard.press("Enter");
+    return `opened the reviewer worker, switched the theme and back; ${sh}`;
+  });
+
   await step(page, "16. No console errors on any page", "real UI", async () => {
     if (consoleErrors.length) throw new Error(`${consoleErrors.length}: ${consoleErrors[0]}`);
     return "none";

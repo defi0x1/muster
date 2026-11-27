@@ -168,6 +168,16 @@ function Audit() {
 
 const THEME_KEY = "muster-theme";
 
+/** Light or dark, kept in this browser. */
+export function setTheme(light: boolean) {
+  document.documentElement.classList.toggle("light", light);
+  try {
+    localStorage.setItem(THEME_KEY, light ? "light" : "dark");
+  } catch {
+    /* storage blocked: this page only */
+  }
+}
+
 export function loadTheme() {
   try {
     document.documentElement.classList.toggle("light", localStorage.getItem(THEME_KEY) === "light");
@@ -181,12 +191,7 @@ function Account() {
   const [light, setLight] = useState(document.documentElement.classList.contains("light"));
   const set = (on: boolean) => {
     setLight(on);
-    document.documentElement.classList.toggle("light", on);
-    try {
-      localStorage.setItem(THEME_KEY, on ? "light" : "dark");
-    } catch {
-      /* ignore */
-    }
+    setTheme(on);
   };
   return (
     <div className="card">
