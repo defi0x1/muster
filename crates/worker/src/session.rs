@@ -618,6 +618,37 @@ fn read_pty(
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum TrustDialog {
+    Gone,
+    NoSelected,
+    YesSelected,
+}
+
+/// Where the folder-trust dialog is, read from the current screen.
+fn trust_dialog_state(screen: &Screen) -> TrustDialog {
+    let Ok(p) = screen.lock() else {
+        return TrustDialog::Gone;
+    };
+    trust_dialog_from_text(&p.screen().contents())
+}
+
+fn trust_dialog_from_text(text: &str) -> TrustDialog {
+    let lower = text.to_lowercase();
+    if !lower.contains("trust this folder") {
+        return TrustDialog::Gone;
+    }
+    let yes_selected = lower.lines().any(|l| {
+        l.contains("yes, i trust this folder")
+            && (l.contains('❯') || l.contains('›') || l.contains('>'))
+    });
+    if yes_selected {
+        TrustDialog::YesSelected
+    } else {
+        TrustDialog::NoSelected
+    }
+}
+
 /// Screen bytes as frames of at most `MAX_SCREEN_CHUNK` bytes.
 fn send_screen(outbox: &mpsc::UnboundedSender<WorkerMsg>, id: &SessionId, data: &[u8]) {
     for chunk in data.chunks(MAX_SCREEN_CHUNK) {
@@ -998,10 +1029,25 @@ impl Actor {
         };
         if ours {
             tracing::info!(session = %self.id, "answering folder trust dialog");
-            let _ = self.parts.pty.send(PtyOp::Pause(300));
-            let _ = self.parts.pty.send(PtyOp::Bytes(b"\x1b[B".to_vec()));
-            let _ = self.parts.pty.send(PtyOp::Pause(300));
-            let _ = self.parts.pty.send(PtyOp::Bytes(b"\r".to_vec()));
+            // The dialog defaults to "No, exit", and a key sent before it takes input is lost, so
+            // Enter alone would quit claude. Move down, and press Enter only once the screen shows
+            // "Yes" selected; repeat until the dialog is gone.
+            let (pty, screen, id) = (self.parts.pty.clone(), self.screen.clone(), self.id.clone());
+            tokio::spawn(async move {
+                for _ in 0..20 {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    match trust_dialog_state(&screen) {
+                        TrustDialog::Gone => return,
+                        TrustDialog::YesSelected => {
+                            let _ = pty.send(PtyOp::Bytes(b"\r".to_vec()));
+                        }
+                        TrustDialog::NoSelected => {
+                            let _ = pty.send(PtyOp::Bytes(b"\x1b[B".to_vec()));
+                        }
+                    }
+                }
+                tracing::warn!(session = %id, "folder trust dialog still open after 5 s");
+            });
         } else {
             self.step(
                 StepKind::Notice,
@@ -1367,5 +1413,22 @@ mod tests {
         ] {
             assert!(p.contains(want), "{want}");
         }
+    }
+}
+
+#[cfg(test)]
+mod trust_tests {
+    use super::{TrustDialog, trust_dialog_from_text};
+
+    #[test]
+    fn reads_the_selected_trust_option() {
+        let no = "Do you trust this folder?\n❯ 1. No, exit\n  2. Yes, I trust this folder";
+        let yes = "Do you trust this folder?\n  1. No, exit\n❯ 2. Yes, I trust this folder";
+        assert_eq!(trust_dialog_from_text(no), TrustDialog::NoSelected);
+        assert_eq!(trust_dialog_from_text(yes), TrustDialog::YesSelected);
+        assert_eq!(
+            trust_dialog_from_text("fake agent ready"),
+            TrustDialog::Gone
+        );
     }
 }

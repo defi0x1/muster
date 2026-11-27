@@ -108,11 +108,14 @@ if "trust" in opts:
         seq += b
         if seq.endswith(b"\x1b[B"):
             down = True
+            # Redraw like claude does: the marker moves to "Yes".
+            out("\x1b[2J\x1b[HDo you trust this folder?\n  1. No, exit\n\u276f 2. Yes, I trust this folder\n")
         elif b == b"\r":
             if not down:
                 out("Exiting.\n")
                 sys.exit(1)
             logw("events.jsonl", "trusted")
+            out("\x1b[2J\x1b[H")
             break
 
 run_hook("SessionStart", {"source": "startup", "model": "fake-model"})
