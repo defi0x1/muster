@@ -107,6 +107,7 @@ pub async fn kill_tree(root: i32, grace: Duration) {
 
 /// The pids of this user's processes whose environment holds `var=value` exactly. Uses
 /// `ps -E` (macOS: environment after the command, for processes of the same user).
+#[cfg(not(target_os = "linux"))]
 pub async fn tagged(var: &str, value: &str) -> Vec<i32> {
     let uid = rustix::process::getuid().as_raw().to_string();
     let out = tokio::process::Command::new("ps")
@@ -127,6 +128,24 @@ pub async fn tagged(var: &str, value: &str) -> Vec<i32> {
             rest.split(' ').any(|w| w == tag).then_some(pid)
         })
         .filter(|p| *p > 1 && *p != me)
+        .collect()
+}
+
+/// Linux (CI): `/proc/<pid>/environ`, readable for this user's own processes.
+#[cfg(target_os = "linux")]
+pub async fn tagged(var: &str, value: &str) -> Vec<i32> {
+    let me = std::process::id() as i32;
+    let tag = format!("{var}={value}");
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return vec![];
+    };
+    dir.flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
+        .filter(|p| *p > 1 && *p != me)
+        .filter(|p| {
+            std::fs::read(format!("/proc/{p}/environ"))
+                .is_ok_and(|env| env.split(|b| *b == 0).any(|kv| kv == tag.as_bytes()))
+        })
         .collect()
 }
 
