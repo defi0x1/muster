@@ -2,7 +2,7 @@
 
 - **Date**: 2026-11-26 (Decisions table, SPEC.md changelog)
 - **Status**: Accepted
-- **Source**: `docs/spec/SPEC.md`, Decisions table
+- **Source**: `docs/product/spec/SPEC.md`, Decisions table
 
 ## Context
 

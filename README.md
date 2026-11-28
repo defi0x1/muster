@@ -100,14 +100,14 @@ It prints a pass/fail table and the folder with screenshots and logs. macOS only
 ## Where things are
 | Path | What |
 |---|---|
-| `docs/spec/SPEC.md` | The implementation spec: decisions, parts, data model, flows, requirements, crate map, spikes |
-| `docs/adr/` | One Architecture Decision Record per **Decided** row of the spec's Decisions table |
-| `docs/prototype/` | Clickable prototype. Open `prototype.built.html` in a browser (`#live` for the seeded mesh, `#spec` for the spec) |
+| `docs/product/spec/SPEC.md` | The implementation spec: decisions, parts, data model, flows, requirements, crate map, spikes |
+| `docs/product/adr/` | One Architecture Decision Record per **Decided** row of the spec's Decisions table |
+| `docs/product/prototype/` | Clickable prototype. Open `prototype.built.html` in a browser (`#live` for the seeded mesh, `#spec` for the spec) |
 | `docs/research/` | Research notes behind the decisions. Tagged [F]/[S]/[B]; notes, not facts |
 | `CLAUDE.md` | Rules for agents and people working in this repo |
 
 ## Order of authority
-1. The Decisions table in `docs/spec/SPEC.md` (only rows marked **Decided** are settled)
+1. The Decisions table in `docs/product/spec/SPEC.md` (only rows marked **Decided** are settled)
 2. The prototype (behavior, layout, words)
 3. The research notes
 

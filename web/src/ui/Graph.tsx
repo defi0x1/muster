@@ -3,7 +3,7 @@ import type { Snapshot } from "../gen/Snapshot";
 import type { ForgeKind } from "../gen/ForgeKind";
 import { forgeName } from "../status";
 
-/** Port of meshHero() from docs/prototype/proto3.js: you, the communicator and the broker, the workers with their sessions, GitHub. */
+/** Port of meshHero() from docs/product/prototype/proto3.js: you, the communicator and the broker, the workers with their sessions, GitHub. */
 export function Graph({ s, forge, onTask, onWorker }: { s: Snapshot; forge?: ForgeKind; onTask: (id: string) => void; onWorker: (id: string) => void }) {
   const where = forgeName(forge);
   const ws = s.workers.slice(0, 6);

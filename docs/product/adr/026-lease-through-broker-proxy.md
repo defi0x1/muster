@@ -2,7 +2,7 @@
 
 - **Date**: 2026-11-27
 - **Status**: Accepted
-- **Source**: `docs/spec/SPEC.md`, Decisions table (closes the Open lease row). Decided by agentics-70 for the owner, from the SP-1 result.
+- **Source**: `docs/product/spec/SPEC.md`, Decisions table (closes the Open lease row). Decided by agentics-70 for the owner, from the SP-1 result.
 
 ## Context
 

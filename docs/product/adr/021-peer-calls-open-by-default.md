@@ -2,7 +2,7 @@
 
 - **Date**: 2026-11-27
 - **Status**: Accepted
-- **Source**: `docs/spec/SPEC.md`, Decisions table. Decided 2026-11-27 by the owner, reversing the security review recommendation.
+- **Source**: `docs/product/spec/SPEC.md`, Decisions table. Decided 2026-11-27 by the owner, reversing the security review recommendation.
 
 ## Context
 

@@ -1,4 +1,4 @@
-// The owner's test script (docs/spec/SPEC.md, "First build: Alpha local (macOS)"), driven through
+// The owner's test script (docs/product/spec/SPEC.md, "First build: Alpha local (macOS)"), driven through
 // the website. Each step is soft: it records pass or fail with evidence and the run goes on, so
 // one failure does not hide the rest. `cargo xtask e2e` turns results.json into the table.
 import { test, expect, type Page } from "@playwright/test";

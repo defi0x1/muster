@@ -2,7 +2,7 @@
 
 - **Date**: 2026-11-27
 - **Status**: Accepted
-- **Source**: `docs/spec/SPEC.md`, Decisions table. Decided 2026-11-27 by the owner, over an SSH key on the broker.
+- **Source**: `docs/product/spec/SPEC.md`, Decisions table. Decided 2026-11-27 by the owner, over an SSH key on the broker.
 
 ## Context
 

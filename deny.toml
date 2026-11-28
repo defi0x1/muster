@@ -1,4 +1,4 @@
-# cargo-deny: run `cargo deny check` before depending on any crate (docs/spec/SPEC.md).
+# cargo-deny: run `cargo deny check` before depending on any crate (docs/product/spec/SPEC.md).
 
 [graph]
 all-features = true

@@ -2,7 +2,7 @@
 
 - **Date**: 2026-11-27
 - **Status**: Accepted
-- **Source**: the owner's choice; changes the "Admin UI" row of the crate choices in `docs/spec/SPEC.md`
+- **Source**: the owner's choice; changes the "Admin UI" row of the crate choices in `docs/product/spec/SPEC.md`
 
 ## Context
 

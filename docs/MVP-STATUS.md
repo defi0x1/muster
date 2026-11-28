@@ -1,7 +1,7 @@
 # MVP status: Alpha local (macOS)
 
 State on 2026-11-27, checked against the "First build: Alpha local (macOS)" test script in
-`docs/spec/SPEC.md`. This file covers what works, what was measured, what is stubbed, and what
+`docs/product/spec/SPEC.md`. This file covers what works, what was measured, what is stubbed, and what
 only the owner can do.
 
 ## Run it (three commands)

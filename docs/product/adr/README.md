@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-One ADR per **Decided** row in the Decisions table of `docs/spec/SPEC.md`. Format: Nygard (Status / Context / Decision / Consequences).
+One ADR per **Decided** row in the Decisions table of `docs/product/spec/SPEC.md`. Format: Nygard (Status / Context / Decision / Consequences).
 
 ADRs are immutable. To change a decision, change the spec in a PR and add a new ADR that supersedes the old one.
 

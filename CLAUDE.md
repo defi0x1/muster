@@ -3,9 +3,9 @@
 Rules for any agent (or person) working in Muster (see ADR-011 for the name).
 
 ## Order of authority
-1. **Decisions table** in `docs/spec/SPEC.md`. Only rows with status **Decided** are settled.
-   Each Decided row has an ADR in `docs/adr/`.
-2. **The prototype** in `docs/prototype/` for screens, states, layout and words.
+1. **Decisions table** in `docs/product/spec/SPEC.md`. Only rows with status **Decided** are settled.
+   Each Decided row has an ADR in `docs/product/adr/`.
+2. **The prototype** in `docs/product/prototype/` for screens, states, layout and words.
 3. **Research** in `docs/research/`. Notes tagged [F]/[S]/[B], not facts. Verify before relying on them.
 
 If two sources disagree, the higher one wins; fix the lower one in the same PR.
@@ -30,13 +30,13 @@ Build the least code that meets the spec and the test script. Add a trait only w
 for one (Clock and Transport injection, OS-specific code).
 
 ## Words
-Use the Vocabulary table in `docs/spec/SPEC.md` for anything a person sees.
+Use the Vocabulary table in `docs/product/spec/SPEC.md` for anything a person sees.
 It is **communicator**, never orchestrator. **Pull request**, **task**, **worker** (never machine).
 
 ## Git
 - During development, commit straight to `main`. Small commits, one thing each.
   Pull requests come back when the owner says so.
-- A spec change is its own commit that touches `docs/spec/` (plus an ADR when a decision changes).
+- A spec change is its own commit that touches `docs/product/spec/` (plus an ADR when a decision changes).
 - This is about working on this repo. Muster itself still gives every task its own branch and
   pull request and never lets an agent push to `main` (ADR-008).
 - Large files never go in Git; they belong in the separate storage (see ADR-009).

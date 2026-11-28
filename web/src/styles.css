@@ -1,4 +1,4 @@
-/* Design tokens copied from docs/prototype/tokens.tpl.css. Dark is the default; the .light class on <html> switches. */
+/* Design tokens copied from docs/product/prototype/tokens.tpl.css. Dark is the default; the .light class on <html> switches. */
 :root{
   --bg-canvas:#0B0B0D;--bg-surface:#121215;--bg-sunken:#0D0D10;--bg-raised:#1A1A1F;--bg-hover:#1A1A1F;--bg-active:#24242B;
   --text-1:#ECECEF;--text-2:#A1A1AA;--text-3:#8A8A93;--border-1:#26262C;--border-2:#3A3A42;--border-control:#6B6B75;

@@ -1,5 +1,5 @@
 //! Repo tasks. `cargo xtask check-boundaries` enforces the workspace rules in
-//! docs/spec/SPEC.md ("Rust: workspace layout and rules") on the dependency graph.
+//! docs/product/spec/SPEC.md ("Rust: workspace layout and rules") on the dependency graph.
 //! The clock and std::net half of rule 1 is enforced by clippy.toml in each pure crate.
 
 mod e2e;

@@ -1,4 +1,4 @@
-//! Leases (ADR-026, `docs/adr/026-lease-through-broker-proxy.md`): a per-session bearer for the
+//! Leases (ADR-026, `docs/product/adr/026-lease-through-broker-proxy.md`): a per-session bearer for the
 //! credential proxy the broker hosts at `/lease/anthropic/*`.
 //!
 //! The agent gets `ANTHROPIC_BASE_URL` pointing here and a random bearer bound to its session,

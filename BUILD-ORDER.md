@@ -1,6 +1,6 @@
 # Build order
 
-The first build is **Alpha local (macOS)** from `docs/spec/SPEC.md` ("First build: Alpha local").
+The first build is **Alpha local (macOS)** from `docs/product/spec/SPEC.md` ("First build: Alpha local").
 The broker runs on the owner's Mac at localhost. Each terminal tab runs `muster worker` in its own
 folder with Claude Code in a pty. Every task comes back as a pull request, and a push to main is refused.
 
@@ -22,7 +22,7 @@ agents other than Claude and Codex.
 | b | SP-6 (GitHub sign-in on localhost, transparent Git proxy) | nothing | Local proxy part first; the GitHub parts need a GitHub App |
 | c | broker core, worker process, pairing, in-process relay | a | Security tests first: session token binding (T-06) |
 | d | one session end to end: task, worktree, branch, push through the Git proxy, pull request | b, c | Security tests first: Git proxy ref policy (T-05, T-17) |
-| e | graph and live session view (web/) | c | Screens and words from `docs/prototype/` |
+| e | graph and live session view (web/) | c | Screens and words from `docs/product/prototype/` |
 | f | communicator and plans | d | Where it runs is Recommended, not Decided |
 | g | worker to worker messages and the review flow | c | Broker sets the caller; every call in the audit log |
 | h | approvals | a, f | Tab and website stay in sync (SP-2 result) |

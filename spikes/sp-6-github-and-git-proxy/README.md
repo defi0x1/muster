@@ -2,9 +2,9 @@
 
 **Status:** local part done (Git proxy). GitHub part not run yet.  
 **Unblocks:** crates/git-proxy, the ref policy (Security review change 3, T-05, T-17), S-01, S-03  
-**Sources:** `docs/spec/SPEC.md` (Decisions: Git proxy rows; System parts: Git proxy; Storage: keeping
+**Sources:** `docs/product/spec/SPEC.md` (Decisions: Git proxy rows; System parts: Git proxy; Storage: keeping
 Git and storage apart; Security review change 3; Tests: Git proxy ref-policy test; Technical spikes:
-SP-6), `docs/adr/008-git-branch-and-pr-per-task.md`
+SP-6), `docs/product/adr/008-git-branch-and-pr-per-task.md`
 
 The cross-site performance spike that used this number before is now SP-7 (`sp-7-cross-site-performance/`).
 This folder covers the SP-6 row of the spec's Technical spikes table.
