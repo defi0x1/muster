@@ -605,7 +605,7 @@ Written 2026-11-27 from the owner's test plan. The security spike list S-A to S-
 
 ### Build status (as built, 2026-11-27)
 
-This card is a snapshot. The source of truth for status is docs/MVP-STATUS.md in the repository.
+This card is a snapshot. The source of truth for status is docs/projects/alpha-local/status.md in the repository.
 
 - Built: one muster binary (broker, worker, hook, mcp); relay with audit; pairing; Git proxy with ref policy and pack scan (fuzzed); GitHub sign-in and App code, tested against a fake forge only; Claude Code sessions in a pty with hooks and approvals from the tab or the website; worker to worker messages; take control; offline queue; vault and the lent login (stage 2, tested against a fake upstream only); muster doctor; the macOS app with a menu bar and one broker per data folder; retry of a failed task as a new attempt; pause and resume; the Details tab with the task's own audit lines; muster attach (Ctrl-] opens the menu); the command palette (Cmd or Ctrl+K).
 
