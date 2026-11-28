@@ -617,7 +617,7 @@ This card is a snapshot. The source of truth for status is docs/projects/alpha-l
 
 - Known limits: workers are kept apart by folder only; the sign-in cookie does not expire; pairing and offline queues are not bounded; Linux and Windows are not built.
 
-- The owner still has to: create the GitHub App at /setup/github and install it on one test repository; run the four checks in docs/SETUP.md; run one real task with Claude through the website; optionally run claude setup-token and paste it in Settings. Muster never merges into main; the person merges.
+- The owner still has to: create the GitHub App at /setup/github and install it on one test repository; run the four checks in docs/engineering/setup.md; run one real task with Claude through the website; optionally run claude setup-token and paste it in Settings. Muster never merges into main; the person merges.
 
 ### Technical spikes before the build
 
