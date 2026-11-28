@@ -76,7 +76,7 @@ when it is configured) and for Anthropic, from the agents and the communicator.
 | Worker to broker | An ed25519 key in `<folder>/.muster/worker.json` (mode 0600). A signed challenge on every connection; an unknown key needs a code confirmed on the website. The worker id is bound to the connection, and a frame can never name its sender. |
 | Communicator to broker | Its own token, valid only on `/api/c/*`. Plans are checked by broker code before the person sees them. |
 | Agent to Git | The agent holds only a per-task secret in its remote URL. The proxy allows `refs/heads/muster/{task}` and nothing else, and adds the forge credential itself. No GitHub token ever reaches a worker. |
-| Agent to its login | Stage 1: the computer's own Claude login. Stage 2: a per-session bearer for the broker's credential proxy; the real token stays in the vault. |
+| Agent to its login | Stage 1: the computer's own Claude login. Stage 2: a per-session bearer for the broker's credential proxy, so the real token stays in the vault. The fallback mode (`BrokerEnv`) sends the token itself to the worker. Leases have no expiry; they end when revoked. |
 | Agent to the computer | No sandbox yet (CLAUDE.md). The cwd is the worktree and the environment is an allowlist. Workers share one OS user and are kept apart by folder only (an accepted risk). |
 
 ## Where state lives
@@ -86,7 +86,7 @@ when it is configured) and for Anthropic, from the agents and the communicator.
 | Workers, tasks, sessions, plans, approvals, messages | `<data>/broker.db` (SQLite, one table of JSON records), loaded into memory at start | Broker |
 | Audit log | `<data>/audit.log`, append-only and hash-chained, group commit; its head is also stored in the database | Broker |
 | Vault (the lendable Claude token) | `<data>/vault.json`, encrypted; the key in the macOS Keychain or `<data>/vault.key` | Broker |
-| GitHub App and installation | `<data>/github-app.json`, `<data>/github-installation.json` | Broker (`/setup/github`) |
+| GitHub App and installation | `<data>/github-app.json`, `<data>/github-app.pem` (the App key) and `<data>/github-installation.json`, plain files with mode 0600, not in the vault | Broker (`/setup/github`) |
 | Fake forge | `<data>/fake-forge/repo.git` (bare repository) | Broker and the Git proxy |
 | Communicator | `<data>/communicator/` (its working folder) and `<data>/communicator-mcp.json` | Broker |
 | Worker key | `<folder>/.muster/worker.json` (0600) | Worker |
