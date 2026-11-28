@@ -83,9 +83,10 @@ Host gets 421 (DNS rebinding). `/setup/github` and its callback need the signed-
 - Every task prompt starts with a fixed preamble (branch, Muster commits and pushes, no remote, the send
   tool). Every branch is fetched to `origin/*` at start and before each message. The proxy URL is
   passed through `GIT_CONFIG_*` environment variables (`url.<url>.insteadOf`), so it is in neither argv nor `.git`.
-- Sessions start with `--permission-mode acceptEdits`. The settings file holds permission rules (git
-  allows four exact read commands: `git status`, `git diff`, `git diff --stat`, `git log --oneline -20`;
-  anything else, `git commit` included, asks; gh, push, remote, config and credential folders denied) and empty `attribution`.
+- Sessions start with `--permission-mode acceptEdits`. The settings file holds empty `attribution` and
+  permission rules. Four exact git read commands are allowed (`git status`, `git diff`,
+  `git diff --stat`, `git log --oneline -20`). Any other git command, `git commit` included, asks.
+  gh, push, remote, config and credential folders are denied.
 - Steps come from hooks/transcript, never from the screen. Permission prompts become `PermissionAsk`;
   the website or the tab can answer; whichever answers first wins and the other side is told.
 - Messages to a session (`Deliver`) are typed into its pty at once (Claude Code queues typed input),
