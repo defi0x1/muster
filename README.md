@@ -119,9 +119,10 @@ It prints a pass/fail table and the folder with screenshots and logs. macOS only
 If two disagree, fix the lower one.
 
 ## Checks
-Every pull request runs, and each must pass:
-`cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, `cargo xtask check-boundaries`,
-`cargo deny check` and `cargo audit`.
+Every push to `main` and every pull request runs, and each must pass:
+`cargo fmt --check`, `cargo clippy -D warnings`, `cargo test` (then a check that `web/src/gen` is
+committed), `cargo xtask check-boundaries`, `cargo deny check`, `cargo audit`, and for `web/`
+`pnpm typecheck`, `pnpm test` and `pnpm build`. Details: `docs/engineering/ci_cd/README.md`.
 
 ## Crates
 Five crates for the first build (the module names inside follow the old crate plan, so a module
@@ -141,7 +142,7 @@ The boundary rules are enforced by `cargo xtask check-boundaries`, not just writ
 - `proto` never touches the network or the clock: its `clippy.toml` bans `Instant::now`,
   `SystemTime::now`, `thread::sleep` and `std::net`, and it may not reach `tokio`, `hyper` or
   another network crate.
-- Only `broker` and `git-proxy` may depend on GitHub credential crates (`octocrab`, `jsonwebtoken`),
+- Only `broker` and `git-proxy` may depend on GitHub credential crates (`octocrab`),
   and `worker` may not reach either of them.
 - Every crate is reachable from the `muster` binary.
 
