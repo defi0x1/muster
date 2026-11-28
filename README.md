@@ -8,7 +8,7 @@ The broker is plumbing, not a language model: relay, vault, policy, audit log, G
 storage for large files. The backbone is Rust.
 
 > Status: **Alpha local (macOS).** The broker runs on your Mac at localhost; each terminal tab is a
-> worker. What works and what does not: `docs/MVP-STATUS.md`.
+> worker. What works and what does not: `docs/projects/alpha-local/status.md`.
 
 ## Run it
 
@@ -49,7 +49,7 @@ shows on the graph, and you can ask the communicator on the right for a task.
 
 `--fake-forge` keeps pull requests in a local copy of the repository, so nothing reaches GitHub.
 To use a real GitHub repository, follow `docs/SETUP.md`. What works and what does not:
-`docs/MVP-STATUS.md`.
+`docs/projects/alpha-local/status.md`.
 
 **Watch a session from another terminal** on the worker's computer: `muster attach <session>`
 (the session id is on the website). Ctrl-] then `d` detaches. Ctrl-] then `c` takes control

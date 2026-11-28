@@ -1,6 +1,6 @@
 # Alpha local: how the parts fit
 
-Working design for the first build (BUILD-ORDER.md). The spec and the ADRs win over this file.
+Working design for the first build (docs/projects/alpha-local/plan.md). The spec and the ADRs win over this file.
 Wire and API types are in `crates/proto`; this file says how they are used.
 
 ## Processes

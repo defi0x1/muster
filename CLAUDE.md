@@ -25,7 +25,7 @@ Anything else that is Open: stop and raise it instead of picking.
 
 ## Product code
 The owner locked the spec and the prototype on 2026-11-27. Build the first build, Alpha local
-(macOS), in the order of `BUILD-ORDER.md`. Nothing the spec lists as Out for now.
+(macOS), in the order of `docs/projects/alpha-local/plan.md`. Nothing the spec lists as Out for now.
 Build the least code that meets the spec and the test script. Add a trait only where the spec calls
 for one (Clock and Transport injection, OS-specific code).
 

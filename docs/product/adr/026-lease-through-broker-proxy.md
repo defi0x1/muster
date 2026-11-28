@@ -6,7 +6,7 @@
 
 ## Context
 
-SP-1 (`spikes/sp-1-lease-mechanism/README.md`) showed that Claude Code runs through a loopback proxy
+SP-1 (`docs/projects/alpha-local/spikes/sp-1-lease-mechanism/README.md`) showed that Claude Code runs through a loopback proxy
 set by `ANTHROPIC_BASE_URL` with no measurable added latency. In that setup the child holds only a
 dummy bearer, and a 403 from the proxy ends the session in under a second. A 401 makes it retry for
 about three minutes. A token passed in the environment also works, but any process of the same user

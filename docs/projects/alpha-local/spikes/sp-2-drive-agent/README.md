@@ -46,7 +46,7 @@ the session scratchpad, not in the repo.
 ### Commands
 
 ```sh
-cargo build                          # in spikes/sp-2-drive-agent
+cargo build                          # in docs/projects/alpha-local/spikes/sp-2-drive-agent
 python3 make-hooks-settings.py > hooks-settings.json
 # one session: worker owns the pty, listens on its own socket, simulates the website
 target/debug/sp2-drive drive --cwd <worktree> --out <dir> \

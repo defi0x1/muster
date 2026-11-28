@@ -5,7 +5,7 @@ Two ways to run the broker:
 - **Fake forge** (the default, no GitHub): pull requests go to a bare repository inside the broker.
 - **GitHub** (`--github`): your own private GitHub App on one test repository. This half was built
   against a fake GitHub only. The checks in step 5 are the SP-6 GitHub questions; write the
-  answers into `spikes/sp-6-github-and-git-proxy/README.md`.
+  answers into `docs/projects/alpha-local/spikes/sp-6-github-and-git-proxy/README.md`.
 
 Build once: `cargo build --release -p muster` (the binary is `target/release/muster`).
 The broker keeps its data in `~/.muster/broker/` (`--data <dir>` to change it).
