@@ -8,9 +8,9 @@ When a spike is done: write the result into its README, change the spec row it s
 
 | Spike | Topic | Issue | Status |
 |---|---|---|---|
-| [SP-1](sp-1-lease-mechanism/README.md) | Lease mechanism | #1 | not started |
+| [SP-1](sp-1-lease-mechanism/README.md) | Lease mechanism | #1 | done (Claude Code on macOS; Codex not tested) |
 | [SP-1b](sp-1b-lease-experiments/README.md) | Lease experiments | #2 | not started |
-| [SP-2](sp-2-drive-agent/README.md) | Worker driving an agent | #3 | not started |
+| [SP-2](sp-2-drive-agent/README.md) | Worker driving an agent | #3 | done (Claude Code only; Codex not tested) |
 | [SP-3](sp-3-sleep-resume/README.md) | Pause and resume after sleep | #4 | not started |
 | [SP-4](sp-4-relay-enrollment/README.md) | Relay and enrollment | #5 | not started |
 | [SP-5](sp-5-windows-sandbox/README.md) | Sandbox on a personal machine | #6 | not started |
