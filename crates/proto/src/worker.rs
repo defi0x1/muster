@@ -69,6 +69,9 @@ pub enum WorkerMsg {
         to: String,
         text: String,
     },
+    /// A session asks which other workers there are (peer tool `list_workers`). The broker
+    /// answers with [`BrokerMsg::Workers`].
+    ListWorkers { session: SessionId },
     /// The branch was pushed through the Git proxy; the broker opens the pull request.
     Pushed {
         session: SessionId,
@@ -139,6 +142,12 @@ pub enum BrokerMsg {
     /// SIGCONT the agent's process group.
     Resume {
         session: SessionId,
+    },
+    /// The answer to [`WorkerMsg::ListWorkers`]: text for the agent, or why it was refused.
+    Workers {
+        session: SessionId,
+        ok: bool,
+        text: String,
     },
     /// An own session got its task and branch.
     OwnSessionTask {

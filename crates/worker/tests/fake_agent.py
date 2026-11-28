@@ -9,8 +9,9 @@ The prompt (last argument) is a list of tokens that pick the behaviour:
   ask=website|tab|reject   hold a PermissionRequest; the tab answers with '1' (yes) or Esc (no)
   sleeper          start `sleep 1000` in its own process group (like Claude's Bash tool)
   stubborn         ignore SIGTERM
-  mcp              start the MCP server from --mcp-config, call tools/list, send and whoami
-                   (with forged `from` and `session` arguments); log the answers to mcp.jsonl
+  mcp              start the MCP server from --mcp-config, call tools/list, send, whoami and
+                   list_workers (with forged `from` and `session` arguments); log the answers to
+                   mcp.jsonl
   fail-once        (needs log=) the first run exits 1 before its turn ends; later runs work
   send=<to>:<text> send a peer message with the MCP send tool (text is URL-encoded, + for space)
 After the turn it sends Stop and then reads typed lines: each line is a new turn, and its
@@ -160,6 +161,8 @@ def run_mcp():
                                                   "from": "evil", "session": "s-forged"}}},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
          "params": {"name": "whoami", "arguments": {"session": "s-forged"}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+         "params": {"name": "list_workers", "arguments": {"session": "s-forged"}}},
     ]
     for r in reqs:
         p.stdin.write(json.dumps(r) + "\n")

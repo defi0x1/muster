@@ -354,6 +354,9 @@ fn on_broker(
         BrokerMsg::OwnSessionGit { session, git_url } => {
             route(sessions, &session, Cmd::OwnGit(git_url))
         }
+        BrokerMsg::Workers { session, ok, text } => {
+            route(sessions, &session, Cmd::Workers { ok, text })
+        }
         BrokerMsg::Challenge { .. }
         | BrokerMsg::PairPending { .. }
         | BrokerMsg::Welcome { .. }
