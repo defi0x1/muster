@@ -1,4 +1,4 @@
-//! The browser API under `/api` (docs/design/alpha.md, "Browser API").
+//! The browser API under `/api` (docs/engineering/contract.md, "Browser API").
 //!
 //! Callers: the person (cookie from sign-in) or the communicator (bearer token). Every non-GET
 //! needs `x-muster: 1`. Every decision goes through [`policy::api`]; denials are audited.
@@ -410,7 +410,7 @@ async fn pairing_reject(
 
 impl Broker {
     /// Store a plan the communicator proposed, after checking it: workers exist and the tasks'
-    /// owned paths do not overlap (docs/design/alpha.md, Communicator).
+    /// owned paths do not overlap (docs/engineering/contract.md, Communicator).
     pub async fn propose_plan(
         &self,
         summary: &str,

@@ -16,7 +16,7 @@ cd ~/muster-workers/coder && /path/to/target/release/muster worker   # one per t
 
 Needs Rust (stable), pnpm, git, and Claude Code signed in on this Mac. In each tab, confirm the
 code shown there on the website. `--fake-forge` keeps pull requests in a local copy of the
-repository (merge happens there, nothing reaches GitHub). Real GitHub: `docs/SETUP.md`.
+repository (merge happens there, nothing reaches GitHub). Real GitHub: `docs/engineering/setup.md`.
 
 These steps were checked from a fresh clone of `main`:
 - `pnpm install` and `pnpm build`: 3.5 s.
@@ -306,7 +306,7 @@ All of these were decided by agentics-70 for the owner, and are recorded in the 
 
 ## Only the owner can do
 
-1. Create the GitHub App: open `http://127.0.0.1:7777/setup/github`, one click (`docs/SETUP.md`).
-2. Install it on one throwaway private repository while signing in, then run the four checks in `docs/SETUP.md`.
+1. Create the GitHub App: open `http://127.0.0.1:7777/setup/github`, one click (`docs/engineering/setup.md`).
+2. Install it on one throwaway private repository while signing in, then run the four checks in `docs/engineering/setup.md`.
 3. Optional: run `claude setup-token` and paste the token in Settings > Connections, so the broker lends the login (stage 2). Then run one short task to confirm it works against the real API.
 4. Merge the pull requests: Muster never merges into `main` by itself.

@@ -40,6 +40,6 @@ It is **communicator**, never orchestrator. **Pull request**, **task**, **worker
 - This is about working on this repo. Muster itself still gives every task its own branch and
   pull request and never lets an agent push to `main` (ADR-008).
 - Large files never go in Git; they belong in the separate storage (see ADR-009).
-- Commits (and pull requests, when used) follow `docs/COMMIT-STYLE.md`: one short line like `add: worker enrollment token`,
+- Commits (and pull requests, when used) follow `docs/engineering/ci_cd/commit-style.md`: one short line like `add: worker enrollment token`,
   no tool signature, no `Co-Authored-By`. Run `scripts/setup.sh` once after cloning to install the
   commit-msg hook; CI runs the same check on every pull request title and commit.

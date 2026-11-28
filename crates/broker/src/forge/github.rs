@@ -1,4 +1,4 @@
-//! The GitHub App forge (ADR-007, ADR-018). Not tested against GitHub yet: see docs/SETUP.md.
+//! The GitHub App forge (ADR-007, ADR-018). Not tested against GitHub yet: see docs/engineering/setup.md.
 //!
 //! - Tokens: a JWT (RS256, the App's private key) buys an installation access token for the one
 //!   repository with contents:write, pull_requests:write and metadata:read. Never `workflows`, so
@@ -558,7 +558,7 @@ impl Forge for GitHubForge {
     }
 
     fn merge<'a>(&'a self, _: &'a PullRequest) -> BoxFuture<'a, Result<Merged, ForgeError>> {
-        // The person merges on github.com (docs/design/alpha.md).
+        // The person merges on github.com (docs/engineering/contract.md).
         Box::pin(async { Ok(Merged::OnForge) })
     }
 }

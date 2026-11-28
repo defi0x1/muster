@@ -1,5 +1,5 @@
 //! The broker (the website): relay, registry, policy, vault, audit, forge and the API.
-//! Plumbing only, never a language model (ADR-002). Contract: `docs/design/alpha.md`.
+//! Plumbing only, never a language model (ADR-002). Contract: `docs/engineering/contract.md`.
 
 mod api;
 pub mod audit;

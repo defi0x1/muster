@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks a commit message (or pull request title) against docs/COMMIT-STYLE.md.
+# Checks a commit message (or pull request title) against docs/engineering/ci_cd/commit-style.md.
 # Usage: check-commit-msg.sh <file>     (git commit-msg hook passes the message file)
 #        check-commit-msg.sh -          (read from stdin)
 set -euo pipefail
@@ -38,6 +38,6 @@ if printf '%s\n' "$body" | grep -Eq '^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]'
 fi
 
 if [ "$fail" -ne 0 ]; then
-  echo "see docs/COMMIT-STYLE.md" >&2
+  echo "see docs/engineering/ci_cd/commit-style.md" >&2
   exit 1
 fi

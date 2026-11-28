@@ -48,7 +48,7 @@ The tab prints a code. The same code appears on Home: press **Yes, same code**. 
 shows on the graph, and you can ask the communicator on the right for a task.
 
 `--fake-forge` keeps pull requests in a local copy of the repository, so nothing reaches GitHub.
-To use a real GitHub repository, follow `docs/SETUP.md`. What works and what does not:
+To use a real GitHub repository, follow `docs/engineering/setup.md`. What works and what does not:
 `docs/projects/alpha-local/status.md`.
 
 **Watch a session from another terminal** on the worker's computer: `muster attach <session>`
@@ -142,4 +142,4 @@ The boundary rules are enforced by `cargo xtask check-boundaries`, not just writ
 
 ## Setup
 Run `scripts/setup.sh` once after cloning. It installs the commit-msg hook that checks
-messages against `docs/COMMIT-STYLE.md`.
+messages against `docs/engineering/ci_cd/commit-style.md`.
