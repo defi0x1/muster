@@ -473,7 +473,7 @@ web/                    TypeScript SPA built into broker-web
 
 ### Security review: verdict
 
-Review of 2026-11-27. Full report with threat details and sources: research/security-review.md in the handoff folder.
+Review of 2026-11-27. Full report with threat details and sources: docs/audits/security-review_2026-11-27.md in the repository.
 
 - Verdict: the skeleton is sound (broker-held policy, outbound-only workers, leases, a Git proxy, signed audit). The worker-to-worker path is not safe to build as first written. About ten rules and a first set of tests fix it before any code exists.
 
