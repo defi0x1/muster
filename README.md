@@ -100,16 +100,21 @@ It prints a pass/fail table and the folder with screenshots and logs. macOS only
 ## Where things are
 | Path | What |
 |---|---|
+| `docs/README.md` | The map of the docs and the rule for each folder |
 | `docs/product/spec/SPEC.md` | The implementation spec: decisions, parts, data model, flows, requirements, crate map, spikes |
 | `docs/product/adr/` | One Architecture Decision Record per **Decided** row of the spec's Decisions table |
 | `docs/product/prototype/` | Clickable prototype. Open `prototype.built.html` in a browser (`#live` for the seeded mesh, `#spec` for the spec) |
+| `docs/engineering/` | How it is built now: architecture, the contract, components, flows, CI, setup |
+| `docs/projects/` | Work in flight. `alpha-local/` holds the build order, the status and the spikes |
+| `docs/audits/` | Dated reviews of the design and the prototype, never edited |
 | `docs/research/` | Research notes behind the decisions. Tagged [F]/[S]/[B]; notes, not facts |
 | `CLAUDE.md` | Rules for agents and people working in this repo |
 
 ## Order of authority
 1. The Decisions table in `docs/product/spec/SPEC.md` (only rows marked **Decided** are settled)
 2. The prototype (behavior, layout, words)
-3. The research notes
+3. `docs/engineering/` (how it is built; must match the code)
+4. The research notes and audits
 
 If two disagree, fix the lower one.
 

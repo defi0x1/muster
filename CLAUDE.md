@@ -6,9 +6,14 @@ Rules for any agent (or person) working in Muster (see ADR-011 for the name).
 1. **Decisions table** in `docs/product/spec/SPEC.md`. Only rows with status **Decided** are settled.
    Each Decided row has an ADR in `docs/product/adr/`.
 2. **The prototype** in `docs/product/prototype/` for screens, states, layout and words.
-3. **Research** in `docs/research/`. Notes tagged [F]/[S]/[B], not facts. Verify before relying on them.
+3. **Engineering** in `docs/engineering/`: how the system is built now. It must match the code;
+   a change that makes it wrong updates it in the same commit.
+4. **Research** in `docs/research/` and **audits** in `docs/audits/`. Notes tagged [F]/[S]/[B],
+   not facts. Verify before relying on them.
 
-If two sources disagree, the higher one wins; fix the lower one in the same PR.
+If two sources disagree, the higher one wins; fix the lower one in the same PR. Audits and
+`docs/projects/finished/` are never edited; a correction is a new dated audit.
+What each docs folder is for: `docs/README.md`.
 
 ## Do not build around Open items
 Rows marked **Recommended** or **Open** are not settled. For the first build, agentics-70 (the spec
