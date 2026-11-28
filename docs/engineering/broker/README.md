@@ -307,16 +307,6 @@ unit tests.
 
 ## Differs from the spec, and known limits
 
-Against `contract.md`:
-
-- The API table lacks routes the code serves: GET `/api/health` (no sign-in, counts only), POST
-  `/api/tasks/{id}/retry`, `/pause`, `/resume`, GET `/forge/pulls/{n}`, the fake forge's
-  `/fake-forge/...`, and the `task` filter on GET `/api/audit`. The `/api/c/*` routes appear only
-  in its Communicator section.
-- POST `/api/pairings/{id}/confirm` returns the `Worker`, not `{}`. Reject returns `{}`.
-- The `x-muster` check covers `/api/` only and skips HEAD and OPTIONS as well as GET.
-- The pairing code takes the first 8 bytes of the hash mod 1,000,000, not "the first 6 digits".
-
 Against the spec:
 
 - System parts, Vault: the GitHub App private key and client secret are plain 0600 files

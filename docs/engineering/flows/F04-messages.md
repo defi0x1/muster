@@ -99,8 +99,6 @@ sequenceDiagram
   `own_session`; `run_worker` only calls `start_queued`).
 - Spec step 4 and R-10: the worker's reply shows under its own name. Built: a reply comes only if
   the agent calls `send`; it then shows as a chat line from `<worker>/<task>`.
-- `contract.md` says a `Deliver` is typed when the agent is idle, else queued. Built: it is typed
-  at once (Claude Code queues it) and held only while an approval is open.
 - R-13 asks for protected labels and read-only defaults. Built: every peer call is allowed.
 - The offline queue has no limit (`docs/projects/alpha-local/status.md`, known limits).
 

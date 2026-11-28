@@ -92,7 +92,7 @@ when it is configured) and for Anthropic, from the agents and the communicator.
 | Worker key | `<folder>/.muster/worker.json` (0600) | Worker |
 | Clone and worktrees | `<folder>/.muster/`, one worktree per task on `muster/{task}` | Worker |
 | Session steps | Broker memory only, the last 500 per session (`STEPS_KEPT`) | Broker |
-| Session screens | Worker memory only: the current screen and a short scrollback | Worker |
+| Session screens | Worker memory only: the current screen and 1000 lines of scrollback. Only the current screen is sent to the website and to `muster attach` | Worker |
 
 `<data>` is `~/.muster/broker` by default, or the folder the Mac app was given.
 

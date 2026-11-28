@@ -292,15 +292,6 @@ Unit tests sit in `conn.rs`, `identity.rs`, `events.rs`, `lease.rs`, `mcp.rs`, `
   is `BrokerProxy`. ADR-015 and ADR-026 give each worker a setting; the worker has none and
   reports proxy even when it runs on its own login. The login actually used comes only from
   `StartSession`.
-- **Deliver timing.** `contract.md` says a message is typed when the agent is idle, else queued.
-  The worker types it at once (Claude queues typed input) and holds it only while an approval is
-  open.
-- **Fetch URL.** `contract.md` says the URL goes "on the command line only". The code keeps it
-  off the command line and passes it through `GIT_CONFIG_*` environment variables.
-- **Allowed git commands.** `contract.md` says git read and commit are allowed. Only four exact
-  read commands are pre-allowed; `git commit` asks.
-- **Environment list.** `contract.md` lists PATH, HOME, USER, LANG, TERM, SHELL, TMPDIR. The code
-  also passes LOGNAME, `MUSTER_HOOK_TOKEN` and `MUSTER_SESSION`, and sets TERM itself.
 - **Own session worktree.** `contract.md` puts worktrees at `worktrees/{task}`. An own session
   stays in `worktrees/own-<hex>` after its branch is renamed. It gets no preamble, and its
   start does not fetch.

@@ -17,6 +17,6 @@ Start with [architecture.md](architecture.md), then [contract.md](contract.md).
 | [proto/](proto/README.md) | `crates/proto`: the worker frames, the browser API types, the generated TypeScript types |
 | [web/](web/README.md) | `web/`: the React SPA embedded in the broker |
 | [app/](app/README.md) | `app/`: the Tauri macOS app around the website |
-| [flows/](flows/README.md) | Each flow end to end as built, numbered after the spec's F-1 to F-9 |
+| [flows/](flows/README.md) | Each flow end to end as built, numbered after the spec's F-1 to F-9, plus F10 (stop and offline) |
 | [ci_cd/](ci_cd/README.md) | CI jobs, boundary and lint rules, the test layers, the end-to-end run, [commit style](ci_cd/commit-style.md) |
 | [setup.md](setup.md) | Connecting a real GitHub repository through a GitHub App, and the fake forge |
