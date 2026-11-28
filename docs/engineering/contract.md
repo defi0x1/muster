@@ -1,6 +1,8 @@
 # Alpha local: how the parts fit
 
-Working design for the first build (docs/projects/alpha-local/plan.md). The spec and the ADRs win over this file.
+The wire and API contract of the first build, as built (plan: `docs/projects/alpha-local/plan.md`).
+The spec and the ADRs win over this file; the code and this file must agree. The whole system is
+in `architecture.md`, and each part in its own folder here.
 Wire and API types are in `crates/proto`; this file says how they are used.
 
 ## Processes
@@ -16,7 +18,7 @@ Wire and API types are in `crates/proto`; this file says how they are used.
 
 1. Worker sends `Hello` (public key, folder name, scope, agent login). Broker sends `Challenge`, worker sends `Proof`.
 2. Known key: `Welcome`. Unknown key: broker makes a code from the challenge nonce and the public key
-   (first 6 digits of a hash, shown as `123-456`), sends `PairPending`, and lists a `Pairing` on the website.
+   (the first 8 bytes of a blake3 hash as a number, modulo 1,000,000, shown as `123-456`), sends `PairPending`, and lists a `Pairing` on the website.
 3. The tab prints the code. The person confirms on the website (`POST /api/pairings/{id}/confirm`).
    Broker stores the public key, sends `Welcome`. Nothing is trusted before that.
 4. Identity: the worker id is bound to the WebSocket. Every `session` in a worker frame must be a
@@ -25,8 +27,8 @@ Wire and API types are in `crates/proto`; this file says how they are used.
 
 ## Browser API (all JSON, under `/api`)
 
-Browser requests carry a session cookie from sign-in. Every non-GET needs header `x-muster: 1`
-(cheap CSRF guard); WebSocket upgrades check `Origin`. Every route (API, `/worker`, `/git`,
+Browser requests carry a session cookie from sign-in. Every request under `/api/` other than GET,
+HEAD and OPTIONS needs header `x-muster: 1` (cheap CSRF guard); WebSocket upgrades check `Origin`. Every route (API, `/worker`, `/git`,
 `/lease`, `/setup`, pages) answers only `Host: 127.0.0.1:<port>` or `localhost:<port>`; any other
 Host gets 421 (DNS rebinding). `/setup/github` and its callback need the signed-in cookie.
 
@@ -38,25 +40,33 @@ Host gets 421 (DNS rebinding). `/setup/github` and its callback need the signed-
 | GET `/api/snapshot` | | `Snapshot` |
 | GET `/api/live` | | SSE stream of `Live` |
 | POST `/api/say` | `Say` | `Message` (the person's line). `@name text` goes to that worker or session; anything else to the communicator |
-| POST `/api/pairings/{id}/confirm` and `/reject` | | `{}` |
+| GET `/api/health` | | `{ ok, workers }`, counts only, no sign-in (used by the Mac app) |
+| POST `/api/pairings/{id}/confirm` | | `Worker` |
+| POST `/api/pairings/{id}/reject` | | `{}` |
 | POST `/api/plans/{id}/approve` and `/reject` | | `Plan` |
 | POST `/api/approvals/{id}` | `Decide` | `Approval` |
 | POST `/api/tasks/{id}/stop` | | `Task` |
+| POST `/api/tasks/{id}/retry` | | `Task` (a new attempt `<first>-<n>` on its own branch; audited `task.retry`) |
+| POST `/api/tasks/{id}/pause` and `/resume` | | `Task` (SIGSTOP or SIGCONT of the agent's process group; audited) |
 | POST `/api/tasks/{id}/merge` | | `Task` (fake forge merges; GitHub: the person merges on github.com) |
 | PUT `/api/workers/{id}/settings` | `WorkerSettings` | `Worker` |
 | GET `/api/sessions/{id}/steps` | | `Step[]` (memory only, last 500) |
 | POST `/api/sessions/{id}/control` | `{ take: bool }` | `Session` (the UI asks for confirmation first; audited) |
 | WS `/api/sessions/{id}/screen` | binary in only while controlled | binary pty bytes: a snapshot first, then changes |
-| GET `/api/audit?after={seq}` | | `AuditEvent[]` |
+| GET `/api/audit?after={seq}&task={id}` | | `AuditEvent[]`, both filters optional; `task` selects that task's lines (its Details tab) |
 | GET `/api/vault` | | `VaultStatus` (the person only) |
 | PUT `/api/vault/claude` | `VaultPut` | `VaultStatus`; the token is never logged, audited or returned |
+| GET `/api/c/workers`, `/api/c/tasks`; POST `/api/c/plans`, `/api/c/send` | | The communicator's routes, its token only (see Communicator) |
 | any `/lease/anthropic/*` | | credential proxy to Anthropic (ADR-026): per-session bearer, no cookie, no `x-muster` |
+| GET `/forge/pulls/{n}` | | the fake forge's page for one pull request |
+| `/fake-forge/...` | | the fake forge's bare repository over smart HTTP, for the Git proxy's upstream |
 
 ## Git (ADR-008, ADR-019)
 
 - Each task gets a random secret. The worker's clone and push URL is
   `http://127.0.0.1:7777/git/{secret}/repo.git`. The secret maps to exactly one task; the proxy
-  allows only `refs/heads/muster/{task}`. No GitHub token ever reaches the worker.
+  allows only `refs/heads/muster/{task}`. A secret resolves only while its task's worker is
+  connected. No GitHub token ever reaches the worker.
 - Upstream is the forge: GitHub with an installation token added by the proxy, or the fake forge
   (a bare repository under `~/.muster/broker/fake-forge/` served by `git http-backend`).
 - After `Pushed`, the broker opens the pull request through the forge trait.
@@ -66,16 +76,20 @@ Host gets 421 (DNS rebinding). `/setup/github` and its callback need the signed-
 - The worker starts `claude` in a pty in the task worktree `<folder>/.muster/worktrees/{task}` on
   branch `muster/{task}`, with a settings file we write (hooks to the worker's unix socket) and
   repository agent config turned off (details from SP-2).
-- Environment is an allowlist: PATH, HOME, USER, LANG, TERM, SHELL, TMPDIR, plus what the login stage needs,
-  and `GH_CONFIG_DIR` set to an empty per-session folder. GitHub tokens are never passed. HOME stays the
+- Environment is an allowlist: PATH, HOME, USER, LOGNAME, LANG, SHELL, TMPDIR, plus `TERM=xterm-256color`,
+  `MUSTER_SESSION` and `MUSTER_HOOK_TOKEN` (the session's token for the hook and MCP sockets), what the
+  login stage needs, and `GH_CONFIG_DIR` set to an empty per-session folder. GitHub tokens are never passed. HOME stays the
   real one: an empty HOME logs claude out (login stage 1).
 - Every task prompt starts with a fixed preamble (branch, Muster commits and pushes, no remote, the send
-  tool). Every branch is fetched to `origin/*` at start and before each message, URL on the command line only.
+  tool). Every branch is fetched to `origin/*` at start and before each message. The proxy URL is
+  passed through `GIT_CONFIG_*` environment variables (`url.<url>.insteadOf`), so it is in neither argv nor `.git`.
 - Sessions start with `--permission-mode acceptEdits`. The settings file holds permission rules (git
-  read and commit allowed; gh, push, remote, config and credential folders denied) and empty `attribution`.
+  allows four exact read commands: `git status`, `git diff`, `git diff --stat`, `git log --oneline -20`;
+  anything else, `git commit` included, asks; gh, push, remote, config and credential folders denied) and empty `attribution`.
 - Steps come from hooks/transcript, never from the screen. Permission prompts become `PermissionAsk`;
   the website or the tab can answer; whichever answers first wins and the other side is told.
-- Messages to a session (`Deliver`) are typed into its pty when the agent is idle, else queued.
+- Messages to a session (`Deliver`) are typed into its pty at once (Claude Code queues typed input),
+  and held only while a permission dialog is open, so its keys cannot answer it.
 - When the agent is done, the worker commits, pushes through the proxy and sends `Pushed`.
 
 ## Communicator
