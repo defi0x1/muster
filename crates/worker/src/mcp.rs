@@ -17,7 +17,7 @@ use tokio::net::UnixStream;
 /// Used when the client asks for a version we do not know.
 const PROTOCOL_VERSION: &str = "2025-06-18";
 const KNOWN_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
-const SOCK_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const SOCK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The key that marks a peer-tool request on the session socket (hook events never carry it).
 pub(crate) const PEER_KEY: &str = "muster_peer";
@@ -121,7 +121,7 @@ fn tools() -> Value {
         },
         {
             "name": "list_workers",
-            "description": "The person's workers: name, state, role, context and how many sessions \
+            "description": "The person's workers: name, state, role and how many sessions \
                 each runs. Use it to find a worker to ask, for example a reviewer.",
             "inputSchema": {"type": "object", "properties": {}},
         },

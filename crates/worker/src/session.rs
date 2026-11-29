@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -103,6 +103,9 @@ const HOOK_EVENTS: &[&str] = &[
 /// it, including ones that left the process tree.
 const SESSION_ENV: &str = "MUSTER_SESSION";
 
+/// `list_workers` calls one session may have waiting for the broker.
+const MAX_LISTING: usize = 4;
+
 const NOT_VISIBLE: &str = "This session is not known to the broker yet; change a file first.";
 
 /// Wait after SIGTERM before SIGKILL (stop rule).
@@ -150,8 +153,9 @@ pub enum Cmd {
     Pause(bool),
     OwnTask(TaskId),
     OwnGit(String),
-    /// The broker's answer to a `list_workers` call.
+    /// The broker's answer to the `list_workers` call with this id.
     Workers {
+        id: u64,
         ok: bool,
         text: String,
     },
@@ -767,8 +771,9 @@ struct Actor {
     transcript_pos: u64,
     /// Delivers held while an approval is open (typed keys would answer the dialog).
     held: VecDeque<String>,
-    /// `list_workers` calls waiting for the broker, answered in order.
-    listing: VecDeque<oneshot::Sender<String>>,
+    /// `list_workers` calls waiting for the broker, by request id, with when they were asked.
+    listing: HashMap<u64, (Instant, oneshot::Sender<String>)>,
+    next_list_id: u64,
     last_pushed: Option<String>,
     stopping: bool,
     owned: BTreeSet<String>,
@@ -791,7 +796,8 @@ impl Actor {
             transcript: None,
             transcript_pos: 0,
             held: VecDeque::new(),
-            listing: VecDeque::new(),
+            listing: HashMap::new(),
+            next_list_id: 0,
             last_pushed: None,
             stopping: false,
             owned: spec.owned_paths.into_iter().collect(),
@@ -956,8 +962,9 @@ impl Actor {
                 }
             }
             Cmd::OwnGit(url) => self.git_url = Some(url),
-            Cmd::Workers { ok, text } => {
-                if let Some(reply) = self.listing.pop_front() {
+            // An answer for a call that timed out or was never made finds nothing.
+            Cmd::Workers { id, ok, text } => {
+                if let Some((_, reply)) = self.listing.remove(&id) {
                     let _ = reply.send(json!({"ok": ok, "text": text}).to_string());
                 }
             }
@@ -994,9 +1001,20 @@ impl Actor {
                 let _ = reply.send(no.to_string());
                 return;
             }
-            self.listing.push_back(reply);
+            // The MCP side gives up after its socket timeout; forget those calls.
+            self.listing
+                .retain(|_, (at, _)| at.elapsed() < crate::mcp::SOCK_TIMEOUT);
+            if self.listing.len() >= MAX_LISTING {
+                let no = json!({"ok": false, "text": "Too many list_workers calls at once"});
+                let _ = reply.send(no.to_string());
+                return;
+            }
+            self.next_list_id += 1;
+            let id = self.next_list_id;
+            self.listing.insert(id, (Instant::now(), reply));
             self.out(WorkerMsg::ListWorkers {
                 session: self.id.clone(),
+                id,
             });
             return;
         }

@@ -34,7 +34,7 @@ fn session_of(msg: &WorkerMsg) -> Option<&SessionId> {
         | WorkerMsg::OwnSession { session, .. }
         | WorkerMsg::OwnedPaths { session, .. }
         | WorkerMsg::Say { session, .. }
-        | WorkerMsg::ListWorkers { session }
+        | WorkerMsg::ListWorkers { session, .. }
         | WorkerMsg::Pushed { session, .. }
         | WorkerMsg::SessionEnded { session, .. }
         | WorkerMsg::AttachControl { session, .. } => Some(session),
@@ -267,7 +267,7 @@ impl Broker {
             WorkerMsg::Say { session, to, text } => {
                 self.peer_say(worker, &session, &to, &text).await
             }
-            WorkerMsg::ListWorkers { session } => self.peer_list(worker, &session).await,
+            WorkerMsg::ListWorkers { session, id } => self.peer_list(worker, &session, id).await,
             WorkerMsg::Pushed {
                 session,
                 head,
@@ -683,8 +683,9 @@ impl Broker {
 
     /// A session asks for the other workers (peer tool `list_workers`). The same policy as a
     /// peer message: the broker sets the caller, audits one line, then answers on the session's
-    /// connection. Names, roles and contexts are set by people or workers: untrusted text.
-    async fn peer_list(&self, worker: &WorkerId, session: &SessionId) {
+    /// connection. Names and roles are set by people or workers: untrusted text. A worker's
+    /// context is only for its own sessions (ADR-023) and is not listed.
+    async fn peer_list(&self, worker: &WorkerId, session: &SessionId, id: u64) {
         let decision = policy::peer();
         let (from, tx, list) = {
             let st = self.state();
@@ -706,7 +707,6 @@ impl Broker {
                         "you": &w.worker.id == worker,
                         "state": w.worker.state,
                         "role": w.worker.role,
-                        "context": w.worker.context,
                         "running_sessions": running,
                     })
                 })
@@ -743,6 +743,7 @@ impl Broker {
             tx,
             BrokerMsg::Workers {
                 session: session.clone(),
+                id,
                 ok,
                 text,
             },

@@ -885,18 +885,24 @@ async fn peer_tools_send_whoami_and_list_workers() {
             text: "hello peer".into(),
         }
     );
-    // list_workers asks the broker for this session (not the forged one) and waits for it.
+    // list_workers asks the broker for this session (not the forged one) and waits for the
+    // answer with its id; an answer with another id is not taken for it.
     let list = b
         .wait_for("list", |m| matches!(m, WorkerMsg::ListWorkers { .. }))
         .await;
-    assert_eq!(
-        list,
-        WorkerMsg::ListWorkers {
-            session: sid("s-mcp")
-        }
-    );
+    let WorkerMsg::ListWorkers { session, id } = list else {
+        unreachable!()
+    };
+    assert_eq!(session, sid("s-mcp"));
     b.send(BrokerMsg::Workers {
         session: sid("s-mcp"),
+        id: id + 1,
+        ok: true,
+        text: "<workers>stale</workers>".into(),
+    });
+    b.send(BrokerMsg::Workers {
+        session: sid("s-mcp"),
+        id,
         ok: true,
         text: "<workers>[]</workers>".into(),
     });

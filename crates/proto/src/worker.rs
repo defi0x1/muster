@@ -70,8 +70,8 @@ pub enum WorkerMsg {
         text: String,
     },
     /// A session asks which other workers there are (peer tool `list_workers`). The broker
-    /// answers with [`BrokerMsg::Workers`].
-    ListWorkers { session: SessionId },
+    /// answers with [`BrokerMsg::Workers`] carrying the same `id`.
+    ListWorkers { session: SessionId, id: u64 },
     /// The branch was pushed through the Git proxy; the broker opens the pull request.
     Pushed {
         session: SessionId,
@@ -146,6 +146,7 @@ pub enum BrokerMsg {
     /// The answer to [`WorkerMsg::ListWorkers`]: text for the agent, or why it was refused.
     Workers {
         session: SessionId,
+        id: u64,
         ok: bool,
         text: String,
     },

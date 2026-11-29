@@ -355,6 +355,16 @@ async fn a_session_lists_the_workers_and_sees_a_newly_paired_one() {
     let tb = common::start().await;
     let mut a = tb.pair("alpha").await;
     let sa = tb.start_session(&mut a, "a").await;
+    // A context is only for the worker's own sessions (ADR-023): it is not listed.
+    let settings = r#"{"role":"reviewer","context":"secret-context-text","agent_login":"own"}"#;
+    let (code, _) = tb
+        .person(
+            "PUT",
+            &format!("/api/workers/{}/settings", a.id.0),
+            settings,
+        )
+        .await;
+    assert_eq!(code, 200);
 
     let names = |text: &str| -> Vec<(String, bool)> {
         let body = text
@@ -378,11 +388,19 @@ async fn a_session_lists_the_workers_and_sees_a_newly_paired_one() {
     let ask = async |a: &mut common::FakeWorker| {
         a.send(&WorkerMsg::ListWorkers {
             session: sa.clone(),
+            id: 7,
         })
         .await;
         match a.next().await {
-            BrokerMsg::Workers { session, ok, text } => {
-                assert_eq!(session, sa);
+            BrokerMsg::Workers {
+                session,
+                id,
+                ok,
+                text,
+            } => {
+                assert_eq!((session, id), (sa.clone(), 7));
+                assert!(!text.contains("secret-context-text"), "{text}");
+                assert!(text.contains("reviewer"), "{text}");
                 assert!(ok, "{text}");
                 text
             }
