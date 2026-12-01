@@ -1,151 +1,225 @@
+<div align="center">
+
 # Muster
 
-A website (the **broker**) plus a **worker** process for each folder or computer you give it.
-You chat with the **communicator**, a Claude session the broker runs. It splits work
-across your workers, and every task comes back as a **pull request** on one GitHub repository.
+**Run a team of Claude Code agents on your own computers. Every task comes back as a pull request.**
 
-The broker is plumbing, not a language model: relay, vault, policy, audit log, Git proxy and
-storage for large files. The backbone is Rust.
+[![CI](https://github.com/defi0x1/muster/actions/workflows/ci.yml/badge.svg)](https://github.com/defi0x1/muster/actions/workflows/ci.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+![Platform: macOS](https://img.shields.io/badge/platform-macOS-lightgrey.svg)
+![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)
 
-> Status: **Alpha local (macOS).** The broker runs on your Mac at localhost; each terminal tab is a
-> worker. What works and what does not: `docs/projects/alpha-local/status.md`.
+</div>
 
-## Run it
+---
 
-You need git 2.38 or newer and Claude Code signed in on this Mac. Rust (stable) and pnpm are only
-needed to build.
+Muster is a local **broker** (a website on `127.0.0.1`) plus one **worker** process for each folder or
+computer you give it. You chat with the **communicator**, a Claude session that the broker runs. It
+splits your request into tasks that touch different files and hands each one to a worker. Every
+worker runs its agent in its own Git worktree on its own branch, and each finished task comes back
+as a **pull request** for you to review.
 
-**1. Build** (about 1 minute):
+The broker is plumbing, not a language model: relay, policy, vault, audit log and a Git proxy,
+written in Rust. Agents never get a GitHub token.
 
-```sh
-cargo xtask build
+## Features
+
+- **One chat, many agents.** Ask for something; the communicator proposes a plan, you approve it,
+  and the tasks run in parallel on your workers.
+- **A branch and a pull request per task.** Agents commit in their own worktree. Muster pushes
+  through its Git proxy and opens the pull request; no agent can push to `main`.
+- **You stay in control.** Approve tool calls from the website or the terminal tab, pause, resume,
+  retry or stop a task, and take control of a live session from the browser or with
+  `muster attach`.
+- **Workers can work together.** A session can message another worker by name, for example to
+  ask a reviewer. Every message goes through the broker and is audited.
+- **Pairing without keys to copy.** A new worker shows a code in its terminal; you confirm the
+  same code on the website. Each worker has its own ed25519 key and signs every connection.
+- **The repository's own setup stays off.** Sessions run with the repository's hooks, env and MCP
+  servers turned off, an allowlisted environment and exact permission rules.
+- **Mac app.** A small menu bar app starts the broker and a worker for you.
+- **Audit log.** Pairings, approvals, peer messages, take-control and pull requests are recorded.
+
+## How it works
+
+```
+                 you (browser on 127.0.0.1)
+                          │
+                          ▼
+   ┌──────────────────── broker ────────────────────┐
+   │ communicator · relay · policy · vault · audit  │──── Git proxy ───▶ GitHub
+   └───────┬─────────────────┬──────────────────┬───┘     (or a local fake forge)
+           │ WebSocket       │                  │
+           ▼                 ▼                  ▼
+       worker A          worker B           worker C        one folder each
+     Claude Code       Claude Code        Claude Code       one worktree and
+     in a pty          in a pty           in a pty          branch per task
 ```
 
-You should see `target/release/muster`. Check this Mac before going further:
+Read more in [`docs/engineering/architecture.md`](docs/engineering/architecture.md) and the
+flows in [`docs/engineering/flows/`](docs/engineering/flows/).
+
+## Quick start
+
+**Requirements:** macOS, git 2.38 or newer, and [Claude Code](https://docs.claude.com/en/docs/claude-code)
+signed in on this Mac. To build: Rust (stable) and pnpm.
+
+**1. Build** (about a minute):
+
+```sh
+git clone https://github.com/defi0x1/muster.git && cd muster
+cargo xtask build          # builds the website, then target/release/muster
+export PATH="$PWD/target/release:$PATH"
+```
+
+**2. Check this Mac:**
 
 ```sh
 mkdir -p ~/muster-workers/one && cd ~/muster-workers/one
-/path/to/target/release/muster doctor          # add --login-check to also test the Claude sign-in
+muster doctor              # --login-check also tests the Claude sign-in
 ```
 
 Every line should say `ok`. A `fix:` line says what to do.
 
-**2. Run the broker** (leave this tab open):
+**3. Start the broker** (leave this tab open):
 
 ```sh
-target/release/muster broker --fake-forge ~/some/test-repo
+muster broker --fake-forge ~/some/test-repo
 ```
 
-Open <http://127.0.0.1:7777>. Home says "No workers yet" and shows the command for step 3.
+Open <http://127.0.0.1:7777>. `--fake-forge` keeps pull requests in a local copy of the
+repository, so nothing reaches GitHub. To use a real GitHub repository, follow
+[`docs/engineering/setup.md`](docs/engineering/setup.md).
 
-**3. Run a worker** in a new terminal tab, one tab per worker, each in its own folder:
+**4. Add a worker** in a new terminal tab, one tab and one empty folder per worker:
 
 ```sh
-cd ~/muster-workers/one && /path/to/target/release/muster worker
+cd ~/muster-workers/one && muster worker
 ```
 
-The tab prints a code. The same code appears on Home: press **Yes, same code**. The worker then
-shows on the graph, and you can ask the communicator on the right for a task.
+The tab prints a code. Confirm the same code on the website. The worker appears on Home, and you
+can ask the communicator for your first task, for example *"Add a health check endpoint with a
+test"*.
 
-`--fake-forge` keeps pull requests in a local copy of the repository, so nothing reaches GitHub.
-To use a real GitHub repository, follow `docs/engineering/setup.md`. What works and what does not:
-`docs/projects/alpha-local/status.md`.
+**Watch a session from a terminal** on the worker's computer: `muster attach <session>`.
+Ctrl-] then `d` detaches; Ctrl-] then `c` takes control after a confirmation.
 
-**Watch a session from another terminal** on the worker's computer: `muster attach <session>`
-(the session id is on the website). Ctrl-] then `d` detaches. Ctrl-] then `c` takes control
-after a confirmation; typing then reaches the agent and is recorded.
+<details>
+<summary><b>Troubleshooting</b></summary>
 
-### If something goes wrong
-
-- **`binding 127.0.0.1:7777` fails:** another program uses the port. `lsof -i :7777`, or run
-  `muster broker --port 7778` and `muster worker --broker ws://127.0.0.1:7778/worker`.
+- **`binding 127.0.0.1:7777` fails:** another program uses the port. Check with `lsof -i :7777`,
+  or run `muster broker --port 7778` and `muster worker --broker ws://127.0.0.1:7778/worker`.
 - **No code appears on the website:** check the broker tab is still running and the worker uses
-  the same port. Reload the page.
+  the same port, then reload the page.
 - **A task fails at once with "Not logged in":** run `claude` in a terminal and sign in (`/login`).
 - **Merging fails on the fake forge:** git is older than 2.38. `brew install git`.
-- **The worker folder is inside a repository, or is your home folder:** use an empty folder such as
-  `~/muster-workers/one`. Each worker gets its own clone.
+- **The worker folder is inside a repository, or is your home folder:** use an empty folder such
+  as `~/muster-workers/one`. Each worker gets its own clone.
 - Run `muster doctor` again: it checks all of these.
 
-## Run it as a Mac app
+</details>
+
+## Mac app
 
 ```sh
-cargo xtask app          # web UI, muster, then target/app/Muster.app (unsigned)
+cargo xtask app            # builds target/app/Muster.app (unsigned)
 open target/app/Muster.app
 ```
 
 The first launch asks for a data folder (default `~/Library/Application Support/Muster`) and,
-optionally, a worker folder. It runs `muster doctor` and shows any `fix:` line in the window.
-Then it starts the broker on 127.0.0.1 (7777 when free) and shows the website. The menu bar icon
-has Open Muster, the status, Start/Stop and Quit. Closing the window keeps Muster in the menu bar.
-Quit stops the broker and the worker it started.
+optionally, a worker folder. It runs `muster doctor`, starts the broker on 127.0.0.1 and shows the
+website. The menu bar icon has Open Muster, the status, Start/Stop and Quit; closing the window
+keeps Muster running. If a broker already runs on the same data folder, the app opens that one.
+Design: [ADR-027](docs/product/adr/027-macos-app-tauri-shell.md).
 
-If a broker already runs on the same data folder, the app opens that one and leaves it running.
-Logs are in `<data folder>/logs/`. The app's own test: `cargo build -p muster && cargo test
---manifest-path app/Cargo.toml` (macOS only). Design: ADR-027.
+## Status
 
-## End-to-end check
+Muster is **alpha** and runs locally on **macOS** only. What works and what does not is tracked in
+[`docs/projects/alpha-local/status.md`](docs/projects/alpha-local/status.md). In short:
 
-```sh
-cargo xtask e2e          # add --no-build to skip the build
-```
+- **Claude Code only.** Codex is not supported yet.
+- **No OS sandbox yet.** Workers on one computer run as the same user and are kept apart by folder,
+  deny rules and approvals. **Do not point Muster at a repository that holds secrets.**
+- **The GitHub path is tested against a local fake GitHub only** so far; `--fake-forge` is the
+  tested way to try it.
+- Not built yet: Linux and Windows, a cloud broker, several people sharing one broker, a shared
+  storage layer, app signing and auto-update.
+- Many Claude sessions at once use up your plan quota. Start with three workers.
 
-It runs the owner's test script with no manual step:
-- The Mac app starts the broker and a worker, and three more workers run in terminal-like ptys.
-- Playwright drives the website in your installed Google Chrome, headless.
-- The agents and the communicator are scripted fakes.
+## Security model
 
-It prints a pass/fail table and the folder with screenshots and logs. macOS only.
+- The broker binds to `127.0.0.1` only. Workers connect over WebSocket and prove their ed25519
+  key with a signed challenge on every connection. The broker, not the worker, sets who is
+  calling.
+- Workers never hold a GitHub token. They push through the broker's Git proxy with a per-task
+  secret, and the proxy only accepts the task's own branch.
+- Agent sessions start with an empty environment plus an allowlist, in a worktree the worker
+  created, with the repository's hooks and MCP servers disabled.
+- Text from workers and agents is passed to the communicator as untrusted.
 
-## Where things are
+Found a security problem? Please open a [private security advisory](https://github.com/defi0x1/muster/security/advisories/new)
+rather than a public issue.
+
+## Development
+
 | Path | What |
 |---|---|
-| `docs/README.md` | The map of the docs and the rule for each folder |
-| `docs/product/spec/SPEC.md` | The implementation spec: decisions, parts, data model, flows, requirements, crate map, spikes |
-| `docs/product/adr/` | One Architecture Decision Record per **Decided** row of the spec's Decisions table |
-| `docs/product/prototype/` | Clickable prototype. Open `prototype.built.html` in a browser (`#live` for the seeded mesh, `#spec` for the spec) |
-| `docs/engineering/` | How it is built now: architecture, the contract, components, flows, CI, setup |
-| `docs/projects/` | Work in flight. `alpha-local/` holds the build order, the status and the spikes |
-| `docs/audits/` | Dated reviews of the design and the prototype, never edited |
-| `docs/research/` | Research notes behind the decisions. Tagged [F]/[S]/[B]; notes, not facts |
-| `CLAUDE.md` | Rules for agents and people working in this repo |
-
-## Order of authority
-1. The Decisions table in `docs/product/spec/SPEC.md` (only rows marked **Decided** are settled)
-2. The prototype (behavior, layout, words)
-3. `docs/engineering/` (how it is built; must match the code)
-4. The research notes and audits
-
-If two disagree, fix the lower one.
-
-## Checks
-Every push to `main` and every pull request runs, and each must pass:
-`cargo fmt --check`, `cargo clippy -D warnings`, `cargo test` (then a check that `web/src/gen` is
-committed), `cargo xtask check-boundaries`, `cargo deny check`, `cargo audit`, and for `web/`
-`pnpm typecheck`, `pnpm test` and `pnpm build`. Details: `docs/engineering/ci_cd/README.md`.
-
-## Crates
-Five crates for the first build (the module names inside follow the old crate plan, so a module
-can be split back out when a spec feature needs it):
-
-| Crate | What it is |
-|---|---|
-| `crates/proto` | Wire types, IDs and errors. No I/O. Types for the web UI come from here (ts-rs). |
-| `crates/broker` | The website: relay, registry, policy, vault, audit, forge (GitHub and a fake for tests), API, SQLite. |
+| `crates/proto` | Wire types, IDs and errors. No I/O. The web UI's types are generated from here (ts-rs). |
+| `crates/broker` | The website: relay, registry, policy, vault, audit, forge (GitHub and a fake), API, SQLite. |
 | `crates/git-proxy` | Smart-HTTP Git proxy with the ref policy. Separate because it is security-critical and fuzzed. |
-| `crates/worker` | The worker process: pairing, pty sessions, worktrees, event channel. |
-| `crates/muster` | The one binary: `muster broker`, `muster worker`, `muster doctor`. |
+| `crates/worker` | The worker: pairing, pty sessions, worktrees, peer tools, `muster attach`. |
+| `crates/muster` | The one binary: `muster broker`, `muster worker`, `muster doctor`, `muster attach`. |
+| `app/` | The Tauri 2 Mac app (its own workspace, so Linux CI never builds it). |
+| `web/` | The React website. |
+| `xtask/` | Repo tasks: `build`, `app`, `e2e`, `check-boundaries`. |
 
-`xtask` holds repo tasks. `web/` holds the SPA.
+Every push and pull request runs these checks, and each must pass:
 
-The boundary rules are enforced by `cargo xtask check-boundaries`, not just written down:
-- `proto` never touches the network or the clock: its `clippy.toml` bans `Instant::now`,
-  `SystemTime::now`, `thread::sleep` and `std::net`, and it may not reach `tokio`, `hyper` or
-  another network crate.
-- Only `broker` and `git-proxy` may depend on GitHub credential crates (`octocrab`),
-  and `worker` may not reach either of them.
-- Every crate is reachable from the `muster` binary.
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo xtask check-boundaries     # crate boundary rules, e.g. no GitHub credentials in the worker
+cargo deny check
+cd web && pnpm typecheck && pnpm test && pnpm build
+```
 
-## Setup
-Run `scripts/setup.sh` once after cloning. It installs the commit-msg hook that checks
-messages against `docs/engineering/ci_cd/commit-style.md`.
+`cargo xtask e2e` runs the whole owner test script on macOS with no manual step: the Mac app,
+four workers, Playwright driving the website in Chrome, and scripted fake agents. It prints a
+pass/fail table. See [`docs/engineering/ci_cd/README.md`](docs/engineering/ci_cd/README.md).
+
+### Docs
+
+| Path | What |
+|---|---|
+| [`docs/product/`](docs/product/) | What Muster must be: the [spec](docs/product/spec/SPEC.md), the [ADRs](docs/product/adr/) and a clickable prototype |
+| [`docs/engineering/`](docs/engineering/README.md) | How it is built now: architecture, the contract, components, flows, CI |
+| [`docs/projects/`](docs/projects/) | Work in flight, with plans, status and spikes |
+| [`docs/audits/`](docs/audits/README.md) | Dated reviews of the design and the code |
+| [`docs/research/`](docs/research/) | Notes behind the decisions |
+
+The map and the rule for each folder are in [`docs/README.md`](docs/README.md).
+
+## Contributing
+
+Issues and pull requests are welcome. Before you start:
+
+1. Run `scripts/setup.sh` once after cloning. It installs the commit-msg hook.
+2. Commits are one short line like `add: worker enrollment token` or `fix: race in a worker test`,
+   as described in [`docs/engineering/ci_cd/commit-style.md`](docs/engineering/ci_cd/commit-style.md).
+3. The spec's Decisions table wins over everything else. A change that makes `docs/engineering/`
+   wrong updates it in the same commit.
+4. [`CLAUDE.md`](CLAUDE.md) holds the rules for agents and people working in this repo.
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or <https://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
+the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any
+additional terms or conditions.
