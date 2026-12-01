@@ -16,8 +16,8 @@ If two sources disagree, the higher one wins; fix the lower one in the same PR. 
 What each docs folder is for: `docs/README.md`.
 
 ## Do not build around Open items
-Rows marked **Recommended** or **Open** are not settled. For the first build, agentics-70 (the spec
-session, deciding for the owner on 2026-11-27) settled these; follow them and do not reopen them:
+Rows marked **Recommended** or **Open** are not settled. For the first build, the spec
+session (deciding for the owner on 2026-11-27) settled these; follow them and do not reopen them:
 - Transport: WebSocket over localhost, broker bound to 127.0.0.1. No QUIC, no fallback, no mTLS yet.
 - Pairing: ed25519 key pair in the worker's folder, code confirmed on the website, a signed challenge
   on every connection, session tokens bound to the connection, caller identity set by the broker.

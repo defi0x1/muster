@@ -1,0 +1,14 @@
+/Users/0x1/Documents/agentics/mesh-staging/spikes/sp-1-lease-mechanism/target/release/deps/serde-131d57e8d8b16c87.d: /Users/0x1/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/lib.rs /Users/0x1/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/integer128.rs /Users/0x1/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/mod.rs /Users/0x1/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/de.rs /Users/0x1/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/ser.rs /Users/0x1/Documents/agentics/mesh-staging/spikes/sp-1-lease-mechanism/target/release/build/serde-46936cc2468697a1/out/private.rs
+
+/Users/0x1/Documents/agentics/mesh-staging/spikes/sp-1-lease-mechanism/target/release/deps/libserde-131d57e8d8b16c87.rlib: /Users/0x1/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/lib.rs /Users/0x1/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/integer128.rs /Users/0x1/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/mod.rs /Users/0x1/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/de.rs /Users/0x1/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/ser.rs /Users/0x1/Documents/agentics/mesh-staging/spikes/sp-1-lease-mechanism/target/release/build/serde-46936cc2468697a1/out/private.rs
+
+/Users/0x1/Documents/agentics/mesh-staging/spikes/sp-1-lease-mechanism/target/release/deps/libserde-131d57e8d8b16c87.rmeta: /Users/0x1/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/lib.rs /Users/0x1/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/integer128.rs /Users/0x1/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/mod.rs /Users/0x1/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/de.rs /Users/0x1/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/ser.rs /Users/0x1/Documents/agentics/mesh-staging/spikes/sp-1-lease-mechanism/target/release/build/serde-46936cc2468697a1/out/private.rs
+
+/Users/0x1/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/lib.rs:
+/Users/0x1/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/integer128.rs:
+/Users/0x1/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/mod.rs:
+/Users/0x1/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/de.rs:
+/Users/0x1/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/ser.rs:
+/Users/0x1/Documents/agentics/mesh-staging/spikes/sp-1-lease-mechanism/target/release/build/serde-46936cc2468697a1/out/private.rs:
+
+# env-dep:OUT_DIR=/Users/0x1/Documents/agentics/mesh-staging/spikes/sp-1-lease-mechanism/target/release/build/serde-46936cc2468697a1/out

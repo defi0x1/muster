@@ -2,7 +2,7 @@
 
 - **Date**: 2026-11-27
 - **Status**: Accepted
-- **Source**: decided by agentics-70 for the owner (self-hosting as an app, not only from a terminal).
+- **Source**: decided by the spec session for the owner (self-hosting as an app, not only from a terminal).
 
 ## Context
 

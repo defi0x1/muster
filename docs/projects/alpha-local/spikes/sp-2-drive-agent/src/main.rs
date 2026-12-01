@@ -204,7 +204,7 @@ fn drive(a: &[String]) {
     let pair = pty
         .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
         .unwrap();
-    let mut cmd = CommandBuilder::new("/Users/0x1/.local/bin/claude");
+    let mut cmd = CommandBuilder::new("claude");
     for x in &o.extra {
         cmd.arg(x);
     }

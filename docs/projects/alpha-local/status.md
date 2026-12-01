@@ -272,7 +272,7 @@ Not confirmed or not fixed (kept as known limits):
 
 ## Decisions taken during the build
 
-All of these were decided by agentics-70 for the owner, and are recorded in the spec and ADR-013 to ADR-027.
+All of these were decided by the spec session for the owner, and are recorded in the spec and ADR-013 to ADR-027.
 - **Transport.** WebSocket over localhost, no QUIC or mTLS yet.
 - **Pairing.** ed25519 key per worker folder, a confirmed code, and a signed challenge on every connection.
 - **Leases.** A credential proxy on the broker by default, an env token as the fallback, or the worker's own login (ADR-026). The first build uses the own login.

@@ -24,8 +24,11 @@ use std::{
 };
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, TcpStream}, sync::watch};
 
-const SCRATCH: &str = "/private/tmp/claude-501/-Users-0x1-Documents-agentics/2fd9c7f2-6655-4cdc-9104-d5f19bc43519/scratchpad/sp1";
-const CLAUDE_BIN_DIR: &str = "/Users/0x1/.local/bin";
+const SCRATCH: &str = "/tmp/muster-sp1";
+/// Where the Claude Code installer puts `claude`.
+fn claude_bin_dir() -> String {
+    format!("{}/.local/bin", std::env::var("HOME").unwrap_or_default())
+}
 const UPSTREAM: &str = "https://api.anthropic.com";
 const OAUTH_BETA: &str = "oauth-2025-04-20";
 
@@ -257,7 +260,7 @@ async fn run_children(label: &str, n: usize, extra_env: Vec<(String, String)>, c
         let cfg = fresh_dir(&format!("{label}-cfg{i}"));
         let mut c = tokio::process::Command::new(&cmd[0]);
         c.args(&cmd[1..]).current_dir(&work).env_clear()
-            .env("PATH", format!("{CLAUDE_BIN_DIR}:/usr/bin:/bin:/usr/sbin:/sbin"))
+            .env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", claude_bin_dir()))
             .env("HOME", std::env::var("HOME").unwrap())
             .env("TERM", "dumb")
             .env("CLAUDE_CONFIG_DIR", &cfg)

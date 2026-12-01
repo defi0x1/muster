@@ -2,7 +2,7 @@
 
 Everything below was MEASURED on one machine, on loopback (127.0.0.1). No real network, no packet loss, no propagation delay, no TLS on the TCP/WebSocket paths (QUIC includes its mandatory TLS 1.3 handshake and encryption). Read the "real-network model" section before using any latency number.
 
-Source and raw outputs: `/private/tmp/claude-501/-Users-0x1-Documents-agentics/cd9addf4-1c1b-499f-a66f-29784de46533/scratchpad/bench/` (README.md has the rerun commands; raw results in `results/claim*.txt`).
+Source and raw outputs: [`bench/`](bench/) (its README.md has the rerun commands; raw results in `results/claim*.txt`).
 
 ## Machine and versions
 

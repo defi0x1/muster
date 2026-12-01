@@ -552,4 +552,4 @@ Not fetched / [B]
 - JetBrains Mono zero glyph and tnum behaviour; Lucide 2px/24px defaults; Geist sans tnum support; Menlo/SF Mono metric differences
 - Powerline segment shape, kbd styling, and grain/scanline taste judgments are my own design opinion
 
-Contrast scripts: /private/tmp/claude-501/-Users-0x1-Documents-agentics/cd9addf4-1c1b-499f-a66f-29784de46533/scratchpad/cr.py , pal.py , fix.py
+Contrast scripts: cr.py, pal.py and fix.py, in a local scratch folder (not kept).

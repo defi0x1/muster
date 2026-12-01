@@ -12,7 +12,7 @@ Confidence tags:
 Honesty notes:
 - Most authenticated dashboards cannot be fetched. For closed products (Vercel app, Linear app, Railway app, Render, Fly, PlanetScale, Neon, Datadog, CircleCI, Buildkite, Warp) the dashboard internals are [B] or [S]. Marketing-site tokens are labelled as such.
 - Best evidence came from open-source dashboards whose real tokens I read: Trigger.dev (agent/task runs, the closest analog to our app), Inngest, Temporal UI, Grafana, Supabase Studio, Cloudflare Kumo, GitHub Primer. Weight those most.
-- Raw extracts (CSS dumps) are in `/private/tmp/claude-501/-Users-0x1-Documents-agentics/cd9addf4-1c1b-499f-a66f-29784de46533/scratchpad/research/raw/`.
+- Raw extracts (CSS dumps) are in a local scratch folder (not kept).
 
 ---
 

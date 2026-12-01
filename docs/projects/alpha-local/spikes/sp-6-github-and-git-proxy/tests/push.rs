@@ -16,7 +16,7 @@ const MB: usize = 1024 * 1024;
 
 fn tmp_base() -> PathBuf {
     PathBuf::from(std::env::var("SP6_TMP").unwrap_or_else(|_| {
-        "/private/tmp/claude-501/-Users-0x1-Documents-agentics/2fd9c7f2-6655-4cdc-9104-d5f19bc43519/scratchpad/sp6".into()
+        "/tmp/muster-sp6".into()
     }))
 }
 

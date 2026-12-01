@@ -8,7 +8,7 @@ use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 const BUFCAP: usize = 8192;
-const CERT: &str = "/private/tmp/claude-501/-Users-0x1-Documents-agentics/cd9addf4-1c1b-499f-a66f-29784de46533/scratchpad/bench/results/cert.der";
+const CERT: &str = "/tmp/muster-bench-cert.der";
 
 pub async fn broker_proc(kind: Kind, port: u16, audit: bool) {
     let a = if audit { Some(Audit::new("/tmp/muster-bench-idle-audit.log", HashKind::Sha256, false)) } else { None };
