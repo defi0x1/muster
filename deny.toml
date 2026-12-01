@@ -23,7 +23,7 @@ allow = [
     "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.9
-# Our own crates are not published and carry no license yet.
+# Our own crates are not published (they are MIT OR Apache-2.0, see LICENSE-*).
 private = { ignore = true }
 
 [bans]

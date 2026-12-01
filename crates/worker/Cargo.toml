@@ -4,6 +4,7 @@ description = "The worker process: pairing, pty sessions, worktrees, event chann
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish = false
 
 # Stand-alone entry (`muster-worker worker|hook`) used by the tests as the hook command.

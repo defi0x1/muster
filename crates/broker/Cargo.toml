@@ -4,6 +4,7 @@ description = "The website: relay, registry, policy, vault, audit, forge, API."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish = false
 
 [dependencies]
