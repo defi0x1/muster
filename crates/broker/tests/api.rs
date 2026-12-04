@@ -349,6 +349,81 @@ async fn peer_say_is_relayed_and_audited_with_the_rule() {
     assert_eq!(line.route, "passes through");
 }
 
+/// A session finds the other workers, including one paired after it started.
+#[tokio::test]
+async fn a_session_lists_the_workers_and_sees_a_newly_paired_one() {
+    let tb = common::start().await;
+    let mut a = tb.pair("alpha").await;
+    let sa = tb.start_session(&mut a, "a").await;
+    // A context is only for the worker's own sessions (ADR-023): it is not listed.
+    let settings = r#"{"role":"reviewer","context":"secret-context-text","agent_login":"own"}"#;
+    let (code, _) = tb
+        .person(
+            "PUT",
+            &format!("/api/workers/{}/settings", a.id.0),
+            settings,
+        )
+        .await;
+    assert_eq!(code, 200);
+
+    let names = |text: &str| -> Vec<(String, bool)> {
+        let body = text
+            .strip_prefix("<workers>\n")
+            .and_then(|t| t.strip_suffix("\n</workers>"))
+            .unwrap()
+            .replace("&quot;", "\"");
+        let list: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        let mut v: Vec<_> = list
+            .iter()
+            .map(|w| {
+                (
+                    w["name"].as_str().unwrap().to_string(),
+                    w["you"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let ask = async |a: &mut common::FakeWorker| {
+        a.send(&WorkerMsg::ListWorkers {
+            session: sa.clone(),
+            id: 7,
+        })
+        .await;
+        match a.next().await {
+            BrokerMsg::Workers {
+                session,
+                id,
+                ok,
+                text,
+            } => {
+                assert_eq!((session, id), (sa.clone(), 7));
+                assert!(!text.contains("secret-context-text"), "{text}");
+                assert!(text.contains("reviewer"), "{text}");
+                assert!(ok, "{text}");
+                text
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+
+    assert_eq!(names(&ask(&mut a).await), [("alpha".to_string(), true)]);
+    let _b = tb.pair("beta").await;
+    assert_eq!(
+        names(&ask(&mut a).await),
+        [("alpha".to_string(), true), ("beta".to_string(), false)]
+    );
+
+    let audit = tb.audit().await;
+    let line = audit
+        .iter()
+        .find(|e| e.action == "peer.list_workers")
+        .unwrap();
+    assert!(line.actor.starts_with("alpha/"));
+    assert_eq!(line.rule.as_deref(), Some("peer.own-workers-open"));
+}
+
 #[tokio::test]
 async fn chat_without_at_goes_to_the_communicator() {
     let tb = common::start().await;

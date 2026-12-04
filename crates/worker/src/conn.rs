@@ -54,7 +54,12 @@ pub fn backoff(n: u32) -> Duration {
 }
 
 fn keep(pending: &mut VecDeque<WorkerMsg>, msg: WorkerMsg) {
-    if matches!(msg, WorkerMsg::Screen { .. }) {
+    // A `list_workers` call times out long before a reconnect could answer it, and a looping
+    // agent must not push out the frames that matter.
+    if matches!(
+        msg,
+        WorkerMsg::Screen { .. } | WorkerMsg::ListWorkers { .. }
+    ) {
         return;
     }
     if pending.len() >= MAX_PENDING {
@@ -279,5 +284,31 @@ mod tests {
             assert!(backoff(n) <= Duration::from_secs(8));
             assert!(backoff(n) > Duration::ZERO);
         }
+    }
+
+    /// While offline, a looping `list_workers` call is not kept, so it cannot push out the
+    /// frames that matter.
+    #[test]
+    fn list_workers_is_not_kept_while_offline() {
+        let s = muster_proto::SessionId("s-1".into());
+        let mut pending = VecDeque::new();
+        keep(
+            &mut pending,
+            WorkerMsg::SessionEnded {
+                session: s.clone(),
+                outcome: muster_proto::worker::Outcome::Done,
+            },
+        );
+        for id in 0..(MAX_PENDING as u64 + 10) {
+            keep(
+                &mut pending,
+                WorkerMsg::ListWorkers {
+                    session: s.clone(),
+                    id,
+                },
+            );
+        }
+        assert_eq!(pending.len(), 1);
+        assert!(matches!(pending[0], WorkerMsg::SessionEnded { .. }));
     }
 }

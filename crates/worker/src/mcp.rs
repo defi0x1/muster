@@ -1,5 +1,6 @@
 //! `muster mcp --session --sock <path>`: the peer tools for one agent session. A minimal MCP
-//! server on stdio (JSON-RPC 2.0, one message per line) with two tools, `send` and `whoami`.
+//! server on stdio (JSON-RPC 2.0, one message per line) with three tools, `send`, `whoami` and
+//! `list_workers`.
 //!
 //! Each tool call is one request on the session's worker socket (the same socket the hooks use).
 //! Each request carries the session's token from `$MUSTER_HOOK_TOKEN`; the worker refuses any
@@ -16,7 +17,7 @@ use tokio::net::UnixStream;
 /// Used when the client asks for a version we do not know.
 const PROTOCOL_VERSION: &str = "2025-06-18";
 const KNOWN_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
-const SOCK_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const SOCK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The key that marks a peer-tool request on the session socket (hook events never carry it).
 pub(crate) const PEER_KEY: &str = "muster_peer";
@@ -119,6 +120,12 @@ fn tools() -> Value {
             },
         },
         {
+            "name": "list_workers",
+            "description": "The person's workers: name, state, role and how many sessions \
+                each runs. Use it to find a worker to ask, for example a reviewer.",
+            "inputSchema": {"type": "object", "properties": {}},
+        },
+        {
             "name": "whoami",
             "description": "Your worker name, session, task id, branch and the paths your task owns.",
             "inputSchema": {"type": "object", "properties": {}},
@@ -142,6 +149,7 @@ async fn call_tool(sock: &std::path::Path, name: &str, args: &Value) -> Result<S
             json!({PEER_KEY: "send", "to": field("to")?, "text": field("text")?})
         }
         "whoami" => json!({PEER_KEY: "whoami"}),
+        "list_workers" => json!({PEER_KEY: "list_workers"}),
         _ => return Err(format!("unknown tool {name}")),
     };
     let reply = tokio::time::timeout(SOCK_TIMEOUT, ask(sock, &req))
@@ -214,7 +222,7 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["send", "whoami"]);
+        assert_eq!(names, ["send", "list_workers", "whoami"]);
         assert_eq!(lines[2]["result"]["isError"], true);
         assert_eq!(
             lines[2]["result"]["content"][0]["text"],

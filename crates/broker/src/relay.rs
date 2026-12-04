@@ -34,6 +34,7 @@ fn session_of(msg: &WorkerMsg) -> Option<&SessionId> {
         | WorkerMsg::OwnSession { session, .. }
         | WorkerMsg::OwnedPaths { session, .. }
         | WorkerMsg::Say { session, .. }
+        | WorkerMsg::ListWorkers { session, .. }
         | WorkerMsg::Pushed { session, .. }
         | WorkerMsg::SessionEnded { session, .. }
         | WorkerMsg::AttachControl { session, .. } => Some(session),
@@ -266,6 +267,7 @@ impl Broker {
             WorkerMsg::Say { session, to, text } => {
                 self.peer_say(worker, &session, &to, &text).await
             }
+            WorkerMsg::ListWorkers { session, id } => self.peer_list(worker, &session, id).await,
             WorkerMsg::Pushed {
                 session,
                 head,
@@ -677,6 +679,76 @@ impl Broker {
         if decision.allow {
             self.deliver(&from, target, &display, text).await;
         }
+    }
+
+    /// A session asks for the other workers (peer tool `list_workers`). The same policy as a
+    /// peer message: the broker sets the caller, audits one line, then answers on the session's
+    /// connection. Names and roles are set by people or workers: untrusted text. A worker's
+    /// context is only for its own sessions (ADR-023) and is not listed.
+    async fn peer_list(&self, worker: &WorkerId, session: &SessionId, id: u64) {
+        let decision = policy::peer();
+        let (from, tx, list) = {
+            let st = self.state();
+            let list: Vec<_> = st
+                .workers
+                .values()
+                .map(|w| {
+                    let running = st
+                        .sessions
+                        .values()
+                        .filter(|s| {
+                            s.info.worker == w.worker.id
+                                && !s.info.communicator
+                                && s.info.state != SessionState::Ended
+                        })
+                        .count();
+                    serde_json::json!({
+                        "name": w.worker.name,
+                        "you": &w.worker.id == worker,
+                        "state": w.worker.state,
+                        "role": w.worker.role,
+                        "running_sessions": running,
+                    })
+                })
+                .collect();
+            (
+                st.caller_name(worker, session),
+                st.session_tx(session),
+                list,
+            )
+        };
+        let shown = if decision.allow {
+            "passes through"
+        } else {
+            "kept"
+        };
+        self.record(
+            &from,
+            "peer.list_workers",
+            "workers",
+            shown,
+            Some(decision.rule),
+        )
+        .await;
+        let (ok, text) = if decision.allow {
+            let list = serde_json::Value::Array(list).to_string();
+            (true, crate::mcp::wrap_untrusted("workers", None, &list))
+        } else {
+            (
+                false,
+                "Calls between workers are turned off in Settings, Policy.".into(),
+            )
+        };
+        send(
+            tx,
+            BrokerMsg::Workers {
+                session: session.clone(),
+                id,
+                ok,
+                text,
+            },
+        )
+        .await;
     }
 
     /// Record a message and send it, or queue it while the target is away (F-4).

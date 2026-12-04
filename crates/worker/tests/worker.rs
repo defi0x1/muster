@@ -262,7 +262,9 @@ async fn env_allowlist_and_agent_flags() {
         "{prompt}"
     );
     assert!(
-        joined.contains("--allowedTools | mcp__muster__send,mcp__muster__whoami"),
+        joined.contains(
+            "--allowedTools | mcp__muster__send,mcp__muster__whoami,mcp__muster__list_workers"
+        ),
         "{joined}"
     );
     let mcp = &args[args.iter().position(|a| a == "--mcp-config").unwrap() + 1];
@@ -858,7 +860,7 @@ async fn real_claude_website_approval_and_push() {
 }
 
 #[tokio::test]
-async fn peer_tools_send_and_whoami() {
+async fn peer_tools_send_whoami_and_list_workers() {
     let fx = Fixture::new();
     let mut b = FakeBroker::start(0, false).await;
     let w = Worker::spawn(&fx.folder, &b.url(), &[], &fake_agent_cmd());
@@ -883,10 +885,31 @@ async fn peer_tools_send_and_whoami() {
             text: "hello peer".into(),
         }
     );
+    // list_workers asks the broker for this session (not the forged one) and waits for the
+    // answer with its id; an answer with another id is not taken for it.
+    let list = b
+        .wait_for("list", |m| matches!(m, WorkerMsg::ListWorkers { .. }))
+        .await;
+    let WorkerMsg::ListWorkers { session, id } = list else {
+        unreachable!()
+    };
+    assert_eq!(session, sid("s-mcp"));
+    b.send(BrokerMsg::Workers {
+        session: sid("s-mcp"),
+        id: id + 1,
+        ok: true,
+        text: "<workers>stale</workers>".into(),
+    });
+    b.send(BrokerMsg::Workers {
+        session: sid("s-mcp"),
+        id,
+        ok: true,
+        text: "<workers>[]</workers>".into(),
+    });
     let deadline = tokio::time::Instant::now() + T;
     let replies = loop {
         let r = read_jsonl(&log.join("mcp.jsonl"));
-        if r.len() == 4 {
+        if r.len() == 5 {
             break r;
         }
         assert!(tokio::time::Instant::now() < deadline, "{r:?}");
@@ -898,7 +921,7 @@ async fn peer_tools_send_and_whoami() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["send", "whoami"]);
+    assert_eq!(names, ["send", "list_workers", "whoami"]);
     assert_eq!(replies[2]["result"]["isError"], false, "{:?}", replies[2]);
     assert_eq!(replies[3]["result"]["isError"], false, "{:?}", replies[3]);
     let me: serde_json::Value =
@@ -908,6 +931,11 @@ async fn peer_tools_send_and_whoami() {
     assert_eq!(me["branch"], "muster/t-mcp");
     assert_eq!(me["worker"], "test");
     assert_eq!(me["owned_paths"], serde_json::json!(["src/a.rs"]));
+    assert_eq!(replies[4]["result"]["isError"], false, "{:?}", replies[4]);
+    assert_eq!(
+        replies[4]["result"]["content"][0]["text"],
+        "<workers>[]</workers>"
+    );
 
     // A message from a peer is typed with its sender; the person's own note is not wrapped.
     b.wait_for(

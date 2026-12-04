@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -81,7 +81,8 @@ pub fn preamble(branch: &str) -> String {
 stop, Muster pushes the branch and opens the pull request. There is no git remote and no GitHub \
 access here, so do not push, add remotes, use gh or open pull requests yourself. Do not install \
 packages unless the task says so. Other tasks' branches are at origin/muster/<task>, refreshed \
-when a message arrives. To talk to other workers or the communicator, use the muster send tool."
+when a message arrives. To find other workers use the muster list_workers tool; to talk to them \
+or the communicator, use the muster send tool."
     )
 }
 /// Hook events the worker listens to (SP-2 driver contract).
@@ -101,6 +102,11 @@ const HOOK_EVENTS: &[&str] = &[
 /// Set to the session id in the agent's environment; Stop kills every process that still carries
 /// it, including ones that left the process tree.
 const SESSION_ENV: &str = "MUSTER_SESSION";
+
+/// `list_workers` calls one session may have waiting for the broker.
+const MAX_LISTING: usize = 4;
+
+const NOT_VISIBLE: &str = "This session is not known to the broker yet; change a file first.";
 
 /// Wait after SIGTERM before SIGKILL (stop rule).
 const STOP_GRACE: Duration = Duration::from_secs(3);
@@ -147,6 +153,12 @@ pub enum Cmd {
     Pause(bool),
     OwnTask(TaskId),
     OwnGit(String),
+    /// The broker's answer to the `list_workers` call with this id.
+    Workers {
+        id: u64,
+        ok: bool,
+        text: String,
+    },
 }
 
 pub struct Spec {
@@ -291,7 +303,7 @@ pub fn mcp_config(exe: &Path, sock: &Path) -> Value {
 }
 
 /// Peer tools the agent may call without asking.
-const PEER_TOOLS: &str = "mcp__muster__send,mcp__muster__whoami";
+const PEER_TOOLS: &str = "mcp__muster__send,mcp__muster__whoami,mcp__muster__list_workers";
 
 /// The agent's argv after the program: repository agent config off (T-02), our hooks and our
 /// peer tools on.
@@ -759,6 +771,9 @@ struct Actor {
     transcript_pos: u64,
     /// Delivers held while an approval is open (typed keys would answer the dialog).
     held: VecDeque<String>,
+    /// `list_workers` calls waiting for the broker, by request id, with when they were asked.
+    listing: HashMap<u64, (Instant, oneshot::Sender<String>)>,
+    next_list_id: u64,
     last_pushed: Option<String>,
     stopping: bool,
     owned: BTreeSet<String>,
@@ -781,6 +796,8 @@ impl Actor {
             transcript: None,
             transcript_pos: 0,
             held: VecDeque::new(),
+            listing: HashMap::new(),
+            next_list_id: 0,
             last_pushed: None,
             stopping: false,
             owned: spec.owned_paths.into_iter().collect(),
@@ -852,9 +869,7 @@ impl Actor {
             match ev {
                 Ev::Cmd(c) => self.on_cmd(c).await,
                 Ev::Hook(v, reply) => self.on_hook(v, reply).await,
-                Ev::Peer(v, reply) => {
-                    let _ = reply.send(self.on_peer(&v).to_string());
-                }
+                Ev::Peer(v, reply) => self.on_peer(&v, reply),
                 Ev::Trust => self.on_trust().await,
                 Ev::Exited(ok) => {
                     break if self.stopping {
@@ -947,6 +962,12 @@ impl Actor {
                 }
             }
             Cmd::OwnGit(url) => self.git_url = Some(url),
+            // An answer for a call that timed out or was never made finds nothing.
+            Cmd::Workers { id, ok, text } => {
+                if let Some((_, reply)) = self.listing.remove(&id) {
+                    let _ = reply.send(json!({"ok": ok, "text": text}).to_string());
+                }
+            }
         }
     }
 
@@ -972,8 +993,36 @@ impl Actor {
         }
     }
 
-    /// A peer tool call. The sender is this session: nothing in `v` but `to` and `text` is read.
-    fn on_peer(&self, v: &Value) -> Value {
+    /// A peer tool call. `list_workers` waits for the broker; the others answer now.
+    fn on_peer(&mut self, v: &Value, reply: oneshot::Sender<String>) {
+        if v[crate::mcp::PEER_KEY].as_str() == Some("list_workers") {
+            if !self.visible() {
+                let no = json!({"ok": false, "text": NOT_VISIBLE});
+                let _ = reply.send(no.to_string());
+                return;
+            }
+            // The MCP side gives up after its socket timeout; forget those calls.
+            self.listing
+                .retain(|_, (at, _)| at.elapsed() < crate::mcp::SOCK_TIMEOUT);
+            if self.listing.len() >= MAX_LISTING {
+                let no = json!({"ok": false, "text": "Too many list_workers calls at once"});
+                let _ = reply.send(no.to_string());
+                return;
+            }
+            self.next_list_id += 1;
+            let id = self.next_list_id;
+            self.listing.insert(id, (Instant::now(), reply));
+            self.out(WorkerMsg::ListWorkers {
+                session: self.id.clone(),
+                id,
+            });
+            return;
+        }
+        let _ = reply.send(self.peer_now(v).to_string());
+    }
+
+    /// The sender is this session: nothing in `v` but `to` and `text` is read.
+    fn peer_now(&self, v: &Value) -> Value {
         let reply = |ok: bool, text: String| json!({"ok": ok, "text": text});
         match v[crate::mcp::PEER_KEY].as_str() {
             Some("send") => {
@@ -986,10 +1035,7 @@ impl Actor {
                     return reply(false, "The message is too long".into());
                 }
                 if !self.visible() {
-                    return reply(
-                        false,
-                        "This session is not known to the broker yet; change a file first.".into(),
-                    );
+                    return reply(false, NOT_VISIBLE.into());
                 }
                 tracing::info!(session = %self.id, %to, "peer message");
                 self.out(WorkerMsg::Say {
